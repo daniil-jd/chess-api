@@ -1,7 +1,8 @@
 package ru.chess.chessapi.service.sessions
 
 import org.springframework.stereotype.Service
-import ru.chess.chessapi.entity.RoomEntity
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import ru.chess.chessapi.web.websocket.message.MoveAcceptedMessage
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
@@ -44,6 +45,12 @@ class RoomAcceptedMessagesStateService {
             ?.toList()
             ?.maxByOrNull { it.ply }
             ?.ply
+    }
+
+    fun clearAfterCommit(roomId: UUID) {
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() = clearByRoomId(roomId)
+        })
     }
 
     fun clearByRoomId(rooId: UUID) {

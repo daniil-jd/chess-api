@@ -34,6 +34,18 @@
 		<shedlock.version>4.44.0</shedlock.version>
 	</properties>
 	<dependencies>
+		<dependency>
+			<groupId>io.github.asdfjkl</groupId>
+			<artifactId>jchesslib</artifactId>
+			<version>1.2</version>
+			<!-- ICU is used only for detecting the encoding of external PGN files. -->
+			<exclusions>
+				<exclusion>
+					<groupId>com.ibm.icu</groupId>
+					<artifactId>icu4j</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
 		<!-- core -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

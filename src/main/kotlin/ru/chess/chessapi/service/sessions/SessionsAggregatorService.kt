@@ -3,6 +3,7 @@ package ru.chess.chessapi.service.sessions
 import org.springframework.stereotype.Service
 import org.springframework.web.socket.CloseStatus
 import org.springframework.web.socket.WebSocketSession
+import java.util.UUID
 
 @Service
 class SessionsAggregatorService(
@@ -10,20 +11,17 @@ class SessionsAggregatorService(
     private val sessionStateService: SessionStateService
 ) {
 
-    fun removeOldSessionFromStates(oldSessionId: String) {
-        val userId = userSessionStateService.getUserIdBySession(oldSessionId)
-        if (userId != null) {
-            userSessionStateService.removeByUserId(userId)
-            sessionStateService.remove(oldSessionId)
-        }
+    fun replaceForRetry(userId: UUID, session: WebSocketSession) {
+        val old = userSessionStateService.replace(userId, session)
+        if (old != null && old.id != session.id) sessionStateService.remove(old.id)
     }
 
     fun removeSessionFromMaps(session: WebSocketSession, closeStatus: CloseStatus) {
         val userId = userSessionStateService.getUserIdBySession(session.id)
+        sessionStateService.remove(session.id)
         if (userId != null) {
-            userSessionStateService.removeByUserId(userId)
-            sessionStateService.remove(session.id)
-            session.close(closeStatus)
+            userSessionStateService.removeIfCurrent(userId, session)
+            if (session.isOpen) session.close(closeStatus)
         }
     }
 

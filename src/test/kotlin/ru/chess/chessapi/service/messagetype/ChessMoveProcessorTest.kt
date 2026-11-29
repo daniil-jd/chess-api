@@ -26,12 +26,16 @@ import ru.chess.chessapi.TestData.Users.USER_ID_1
 import ru.chess.chessapi.TestData.Users.USER_ID_2
 import ru.chess.chessapi.TestData.Users.USER_ID_3
 import ru.chess.chessapi.service.DistributorService
+import ru.chess.chessapi.service.RoomService
 import ru.chess.chessapi.service.TimeService
 import ru.chess.chessapi.service.WsSender
 import ru.chess.chessapi.service.sessions.RoomAcceptedMessagesStateService
 import ru.chess.chessapi.service.sessions.UserSessionStateService
 import ru.chess.chessapi.web.websocket.message.MoveAcceptedMessage
 import ru.chess.chessapi.web.websocket.message.enums.PromotionType
+import ru.chess.chessapi.web.websocket.message.enums.FinishType
+import ru.chess.chessapi.web.websocket.message.enums.RoomStatus
+import ru.chess.chessapi.web.websocket.message.finishedMessage
 import ru.chess.chessapi.web.websocket.message.enums.SideType
 import java.util.UUID
 
@@ -45,6 +49,8 @@ class ChessMoveProcessorTest {
     private lateinit var wsSender: WsSender
     @MockK(relaxUnitFun = true)
     private lateinit var roomAcceptedMessagesStateService: RoomAcceptedMessagesStateService
+    @MockK
+    private lateinit var roomService: RoomService
     @MockK(relaxUnitFun = true)
     private lateinit var timeService: TimeService
     @MockK(relaxUnitFun = true)
@@ -59,11 +65,10 @@ class ChessMoveProcessorTest {
     ) {
         val move = moveMessage(promotionType = if (promotion) PromotionType.QUEEN else null)
         val message = move.copy(moveForHistory = move.moveForHistory.takeIf { hasHistoryNotation })
-        val historyMove = message.moveForHistory ?: message.move
         val room = roomEntity(id = ROOM_ID, updatedAt = CURRENT_INSTANT)
         givenNewMove()
         every {
-            distributorService.updateRoomHistory(message.room, historyMove, message.promotionType, message.sideOfMove)
+            distributorService.updateRoomHistory(match { it.id == message.room }, message)
         } returns room
         val expected = MoveAcceptedMessage(
             room = ROOM_ID, sideOfMove = message.sideOfMove, move = message.move,
@@ -74,7 +79,7 @@ class ChessMoveProcessorTest {
         processor.process(message, session)
 
         verify(exactly = 1) {
-            distributorService.updateRoomHistory(message.room, historyMove, message.promotionType, message.sideOfMove)
+            distributorService.updateRoomHistory(match { it.id == message.room }, message)
             roomAcceptedMessagesStateService.addMessage(ROOM_ID, expected)
             wsSender.sendMessageIfSessionExist(USER_ID_1, expected)
             wsSender.sendMessageIfSessionExist(USER_ID_2, expected)
@@ -84,7 +89,7 @@ class ChessMoveProcessorTest {
             wsSender.sendMessageIfSessionExist(USER_ID_1, expected)
             wsSender.sendMessageIfSessionExist(USER_ID_2, expected)
         }
-        verify { timeService wasNot Called }
+        verify(exactly = 1) { timeService.getNowInstant() }
         confirmVerified(wsSender)
     }
 
@@ -92,7 +97,7 @@ class ChessMoveProcessorTest {
     fun `process - uses current time when room has no update time`() {
         val message = moveMessage()
         givenNewMove()
-        every { distributorService.updateRoomHistory(any(), any(), any(), any()) } returns roomEntity(id = ROOM_ID, updatedAt = null)
+        every { distributorService.updateRoomHistory(any(), any()) } returns roomEntity(id = ROOM_ID, updatedAt = null)
         every { timeService.getNowInstant() } returns CURRENT_INSTANT
         val expected = MoveAcceptedMessage(
             room = ROOM_ID, sideOfMove = message.sideOfMove, move = message.move,
@@ -114,11 +119,11 @@ class ChessMoveProcessorTest {
     fun `process - does not acknowledge move when history update fails`() {
         val failure = IllegalStateException("Cannot update history")
         givenNewMove()
-        every { distributorService.updateRoomHistory(any(), any(), any(), any()) } throws failure
+        every { distributorService.updateRoomHistory(any(), any()) } throws failure
 
         shouldThrow<IllegalStateException> { processor.process(moveMessage(), session) } shouldBe failure
 
-        verify { listOf(wsSender, timeService) wasNot Called }
+        verify { wsSender wasNot Called }
         verify(exactly = 0) { roomAcceptedMessagesStateService.addMessage(any(), any()) }
     }
 
@@ -135,7 +140,7 @@ class ChessMoveProcessorTest {
             wsSender.sendMessageIfSessionExist(USER_ID_2, original)
         }
         verify(exactly = 0) {
-            distributorService.updateRoomHistory(any(), any(), any(), any())
+            distributorService.updateRoomHistory(any(), any())
             roomAcceptedMessagesStateService.addMessage(any(), any())
         }
     }
@@ -150,20 +155,19 @@ class ChessMoveProcessorTest {
     ) {
         val userId = if (side == SideType.WHITE) USER_ID_1 else USER_ID_2
         val message = moveMessage(sideOfMove = side).copy(backendUserId = userId, ply = ply)
-        val historyMove = message.moveForHistory ?: message.move
         givenPlayer(userId)
         every { roomAcceptedMessagesStateService.getMessageByRoomIdAndMoveId(ROOM_ID, message.moveId) } returns null
         every { roomAcceptedMessagesStateService.getLastMoveByRoom(ROOM_ID) } returns
             if (hasPreviousMove) 1 else null
         if (accepted) {
-            every { distributorService.updateRoomHistory(ROOM_ID, historyMove, null, side) } returns
+            every { distributorService.updateRoomHistory(match { it.id == ROOM_ID }, message) } returns
                 roomEntity(id = ROOM_ID, updatedAt = CURRENT_INSTANT)
         }
 
         processor.process(message, session)
 
         verify(exactly = if (accepted) 1 else 0) {
-            distributorService.updateRoomHistory(ROOM_ID, historyMove, null, side)
+            distributorService.updateRoomHistory(match { it.id == ROOM_ID }, message)
             roomAcceptedMessagesStateService.addMessage(ROOM_ID, any())
         }
         if (!accepted) verify { wsSender wasNot Called }
@@ -177,7 +181,7 @@ class ChessMoveProcessorTest {
             backendUserId = if (reason == "mismatched user") USER_ID_2 else userId,
             sideOfMove = if (reason == "wrong color") SideType.BLACK else SideType.WHITE
         )
-        every { distributorService.findRoomById(ROOM_ID) } returns
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns
             if (reason == "unknown room") null else roomEntity(id = ROOM_ID)
         every { session.id } returns SESSION_ID
         every { userSessionStateService.getUserIdBySession(SESSION_ID) } returns
@@ -185,12 +189,44 @@ class ChessMoveProcessorTest {
 
         processor.process(message, session)
 
-        verify(exactly = 0) { distributorService.updateRoomHistory(any(), any(), any(), any()) }
+        verify(exactly = 0) { distributorService.updateRoomHistory(any(), any()) }
         verify { listOf(roomAcceptedMessagesStateService, wsSender, timeService) wasNot Called }
     }
 
+    @Test
+    fun `move on the exact deadline leaves the socket ready for the scheduler`() {
+        givenPlayer()
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns
+            roomEntity(id = ROOM_ID, deadlineAt = CURRENT_INSTANT)
+        processor.process(moveMessage(), session)
+        verify { listOf(distributorService, roomAcceptedMessagesStateService, wsSender) wasNot Called }
+    }
+
+    @Test
+    fun `late move after expiry returns stored result instead of reapplying move`() {
+        givenPlayer()
+        val expired = roomEntity(id = ROOM_ID, roomStatus = RoomStatus.EXPIRED,
+            winType = FinishType.TIMEOUT, winnerSide = SideType.BLACK)
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns expired
+        processor.process(moveMessage(), session)
+        verify(exactly = 1) { wsSender.sendMessage(USER_ID_1, expired.finishedMessage()!!, session) }
+        verify { listOf(distributorService, roomAcceptedMessagesStateService) wasNot Called }
+    }
+
+    @Test
+    fun `unrecordable move is not acknowledged or queued`() {
+        givenNewMove()
+        every { distributorService.updateRoomHistory(any(), any()) } returns null
+
+        processor.process(moveMessage(), session)
+
+        verify(exactly = 0) { roomAcceptedMessagesStateService.addMessage(any(), any()) }
+        verify { wsSender wasNot Called }
+    }
+
     private fun givenPlayer(userId: UUID = USER_ID_1) {
-        every { distributorService.findRoomById(ROOM_ID) } returns roomEntity(id = ROOM_ID)
+        every { timeService.getNowInstant() } returns CURRENT_INSTANT
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns roomEntity(id = ROOM_ID)
         every { session.id } returns SESSION_ID
         every { userSessionStateService.getUserIdBySession(SESSION_ID) } returns userId
     }

@@ -3,8 +3,6 @@ package ru.chess.chessapi.service
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import io.kotest.assertions.throwables.shouldThrow
-import io.kotest.matchers.shouldBe
 import io.mockk.Called
 import io.mockk.confirmVerified
 import io.mockk.every
@@ -18,6 +16,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import ru.chess.chessapi.TestData.Models.Entity.roomEntity
@@ -105,13 +106,33 @@ class WsSenderTest {
     }
 
     @Test
-    fun `sendMessage - propagates non IO failure`() {
+    fun `sendMessage - tolerates a transport closing during send`() {
         val message = moveAcceptedMessage()
         val failure = IllegalStateException("Session closed")
         every { mapper.writeValueAsString(message) } returns SERIALIZED_MESSAGE
         every { session.sendMessage(any()) } throws failure
 
-        shouldThrow<IllegalStateException> { wsSender.sendMessage(USER_ID_1, message, session) } shouldBe failure
+        wsSender.sendMessage(USER_ID_1, message, session)
+        verify(exactly = 1) { session.sendMessage(any()) }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `finish delivery waits for successful commit`(committed: Boolean) {
+        val message = moveAcceptedMessage()
+        every { userSessionStateService.getByUserId(USER_ID_1) } returns session
+        every { mapper.writeValueAsString(message) } returns SERIALIZED_MESSAGE
+        TransactionSynchronizationManager.initSynchronization()
+        try {
+            wsSender.sendAfterCommit(USER_ID_1, message)
+            verify(exactly = 0) { session.sendMessage(any()) }
+            val synchronization = TransactionSynchronizationManager.getSynchronizations().single()
+            if (committed) synchronization.afterCommit()
+            synchronization.afterCompletion(if (committed) TransactionSynchronization.STATUS_COMMITTED else TransactionSynchronization.STATUS_ROLLED_BACK)
+            verify(exactly = if (committed) 1 else 0) { session.sendMessage(any()) }
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization()
+        }
     }
 
     @Test

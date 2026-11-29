@@ -6,7 +6,6 @@ import org.springframework.transaction.annotation.Transactional
 import ru.chess.chessapi.entity.RoomEntity
 import ru.chess.chessapi.entity.UserEntity
 import ru.chess.chessapi.entity.UserRoomCandidateEntity
-import ru.chess.chessapi.exception.ActiveRoomDoesNotExistByUserIdException
 import ru.chess.chessapi.exception.ActiveRoomDoesNotExistException
 import ru.chess.chessapi.exception.UserDoesNotExistException
 import ru.chess.chessapi.model.CandidatePair
@@ -17,7 +16,8 @@ import ru.chess.chessapi.web.dto.response.AuthCodeResponse
 import ru.chess.chessapi.web.dto.response.AuthResponse
 import ru.chess.chessapi.web.websocket.message.RequestForRoomMessageDto
 import ru.chess.chessapi.web.websocket.message.enums.FinishType
-import ru.chess.chessapi.web.websocket.message.enums.PromotionType
+import ru.chess.chessapi.utils.PgnHistory
+import ru.chess.chessapi.web.websocket.message.MoveMessageDto
 import ru.chess.chessapi.web.websocket.message.enums.RoomStatus
 import ru.chess.chessapi.web.websocket.message.enums.SideType
 import java.util.*
@@ -198,47 +198,25 @@ class DistributorService(
         }
     }
 
-    private fun findRoomAndAddHistory(
-        roomId: UUID,
-        move: String,
-        promotionType: PromotionType? = null,
-        sideOfMove: SideType
-    ): RoomEntity {
-        val room = roomService.findActiveRoomForUpdate(roomId) ?: throw ActiveRoomDoesNotExistByUserIdException(roomId)
-        val sb = if (room.history == null) {
-            StringBuilder(move)
-        } else {
-            StringBuilder(room.history).also {
-                it.append(" ").append(move).append(promotionType?.toHistoryPart() ?: "")
-            } // todo fix null to history
+    @Transactional
+    fun updateRoomHistory(room: RoomEntity, message: MoveMessageDto): RoomEntity? {
+        val history = try {
+            PgnHistory.append(room.history, message)
+        } catch (invalid: IllegalArgumentException) {
+            logger.warn { "Cannot record CHESS_MOVE in room ${room.id} at ply ${message.ply}" }
+            return null
         }
-        room.history = sb.toString()
+        room.history = history
         room.deadlineAt = timeService.getRoomDeadLineInstant()
         room.updatedAt = timeService.getNowInstant()
-        room.lastMoveSide = sideOfMove
-        return room
-    }
-
-    @Transactional
-    fun updateRoomHistory(
-        roomId: UUID,
-        move: String,
-        promotionType: PromotionType?,
-        sideOfMove: SideType
-    ): RoomEntity {
-        val room = findRoomAndAddHistory(roomId, move, promotionType, sideOfMove)
+        room.lastMoveSide = message.sideOfMove
         return roomService.save(room)
     }
 
     @Transactional
-    fun updateRoomHistoryWhenMatchIsOver(
-        roomId: UUID,
-        winnerSide: SideType?,
-        finishType: FinishType
-    ): RoomEntity {
+    fun finishLockedRoom(room: RoomEntity, winnerSide: SideType?, finishType: FinishType): RoomEntity {
         require(winnerSide != null || finishType == FinishType.DRAW) { "A decisive result requires a winner" }
-        val room = roomService.findActiveRoomForUpdate(roomId) ?: throw ActiveRoomDoesNotExistByUserIdException(roomId)
-        room.history = room.history?.let { "$it $finishType" } ?: finishType.toString()
+        roomService.recordResultHistory(room, winnerSide, finishType)
         room.winnerSide = winnerSide
         room.winType = finishType
         room.roomStatus = RoomStatus.FINISHED

@@ -14,5 +14,6 @@
     <include file="V1.9__add_updated_at_room_status_deadline_at_fields_to_rooms2_table.xml" relativeToChangelogFile="true"/>
     <include file="V1.10__create_matchmaking_lock_table.xml" relativeToChangelogFile="true"/>
     <include file="V1.11__finish_existing_rooms.xml" relativeToChangelogFile="true"/>
+    <include file="V1.12__repair_online_timeouts.xml" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

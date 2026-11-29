@@ -75,7 +75,7 @@ class MatchmakingLockIT {
     @EnableJpaRepositories(basePackageClasses = [UserRepository::class])
     @Import(
         RequestForRoomProcessor::class, DistributorService::class,
-        UserRoomCandidateService::class, UserService::class, RoomService::class,
+        UserRoomCandidateService::class, UserService::class, RoomService::class, GameHistoryService::class,
         AuthCodeService::class, TimeService::class, WsSender::class,
         UserSessionStateService::class,
     )

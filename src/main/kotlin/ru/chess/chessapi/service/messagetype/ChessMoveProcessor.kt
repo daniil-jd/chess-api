@@ -2,8 +2,10 @@ package ru.chess.chessapi.service.messagetype
 
 import mu.KotlinLogging
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.socket.WebSocketSession
 import ru.chess.chessapi.service.DistributorService
+import ru.chess.chessapi.service.RoomService
 import ru.chess.chessapi.service.TimeService
 import ru.chess.chessapi.service.WsSender
 import ru.chess.chessapi.service.sessions.RoomAcceptedMessagesStateService
@@ -12,10 +14,13 @@ import ru.chess.chessapi.utils.findSide
 import ru.chess.chessapi.web.websocket.message.MoveAcceptedMessage
 import ru.chess.chessapi.web.websocket.message.MoveMessageDto
 import ru.chess.chessapi.web.websocket.message.enums.SideType
+import ru.chess.chessapi.web.websocket.message.enums.RoomStatus
+import ru.chess.chessapi.web.websocket.message.finishedMessage
 
 @Service
 class ChessMoveProcessor(
     private val distributorService: DistributorService,
+    private val roomService: RoomService,
     private val wsSender: WsSender,
     private val roomAcceptedMessagesStateService: RoomAcceptedMessagesStateService,
     private val timeService: TimeService,
@@ -24,14 +29,21 @@ class ChessMoveProcessor(
 
     private val logger = KotlinLogging.logger {}
 
+    @Transactional
     override fun process(message: MoveMessageDto, session: WebSocketSession) {
-        val room = distributorService.findRoomById(message.room) ?: return
         val userId = userSessionStateService.getUserIdBySession(session.id) ?: return
 
         if (message.backendUserId != userId) return
+        val room = roomService.findRoomByIdForUpdate(message.room) ?: return
         val playerSide = room.findSide(userId) ?: return
         if (message.sideOfMove != playerSide) return
-        
+        if (room.roomStatus != RoomStatus.ACTIVE) {
+            room.finishedMessage()?.let { wsSender.sendMessage(userId, it, session) }
+            return
+        }
+        val now = timeService.getNowInstant()
+        if (room.deadlineAt?.isAfter(now) != true) return
+
         val existingMessage = roomAcceptedMessagesStateService.getMessageByRoomIdAndMoveId(message.room, message.moveId)
 
         if (existingMessage != null) {
@@ -45,9 +57,7 @@ class ChessMoveProcessor(
                 return
             }
 
-            val updatedRoom = distributorService.updateRoomHistory(
-                message.room, message.moveForHistory ?: message.move, message.promotionType, message.sideOfMove
-            )
+            val updatedRoom = distributorService.updateRoomHistory(room, message) ?: return
             logger.info {
                 "try to send CHESS_MOVE_ACCEPTED to users (user1: ${updatedRoom.user1.id}, user2: ${updatedRoom.user2.id}) " +
                         "in room (${updatedRoom.id})"
@@ -59,7 +69,7 @@ class ChessMoveProcessor(
                 promotionType = message.promotionType,
                 moveId = message.moveId,
                 ply = message.ply,
-                turnServerTimeMs = updatedRoom.updatedAt?.toEpochMilli() ?: timeService.getNowInstant().toEpochMilli(),
+                turnServerTimeMs = (updatedRoom.updatedAt ?: now).toEpochMilli(),
             )
             roomAcceptedMessagesStateService.addMessage(updatedRoom.id!!, messageToBothUsers)
 

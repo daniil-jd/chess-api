@@ -37,7 +37,7 @@ class RoomRepositoryTest : BaseSpringTestFull() {
     }
 
     @Test
-    fun `findByExpiredDeadline - returns only active rooms at or past their deadline`() {
+    fun `findExpiredRoomIds - returns only active rooms at or past their deadline`() {
         val user1 = userRepository.findByUsername(USERNAME_1)!!
         val user2 = userRepository.findByUsername(USERNAME_2)!!
         val room = roomEntity(user1 = user1, user2 = user2)
@@ -52,10 +52,9 @@ class RoomRepositoryTest : BaseSpringTestFull() {
             )
         )
 
-        val expired = roomRepository.findByExpiredDeadline(CURRENT_INSTANT)
+        val expired = roomRepository.findExpiredRoomIds(CURRENT_INSTANT)
 
-        expired.map { it.id } shouldContainExactlyInAnyOrder listOf(atDeadline.id, overdue.id)
-        expired.all { it.roomStatus == RoomStatus.ACTIVE } shouldBe true
+        expired shouldContainExactlyInAnyOrder listOf(atDeadline.id, overdue.id)
     }
 
     @ParameterizedTest

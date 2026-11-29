@@ -33,36 +33,55 @@ class RoomServiceTest {
     @MockK(relaxUnitFun = true)
     private lateinit var roomRepository: RoomRepository
     @MockK(relaxUnitFun = true)
+    private lateinit var gameHistoryService: GameHistoryService
+    @MockK(relaxUnitFun = true)
     private lateinit var timeService: TimeService
 
-    @Test
-    fun `updateStatusIfDeadlineAtExpired - saves timeouts and returns expired rooms`() {
-        val roomWithMove = roomEntity(id = ROOM_ID, lastMoveSide = SideType.WHITE)
-        val roomWithoutMoves = roomEntity(id = ROOM_ID_2)
-        val rooms = listOf(roomWithMove, roomWithoutMoves)
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `expireIfDue records a win a replay and both histories in the same transaction`(noMoves: Boolean) {
+        val room = roomEntity(id = ROOM_ID, lastMoveSide = if (noMoves) null else SideType.WHITE,
+            history = if (noMoves) null else "e4", deadlineAt = CURRENT_INSTANT)
         every { timeService.getNowInstant() } returns CURRENT_INSTANT
-        every { roomRepository.findByExpiredDeadline(CURRENT_INSTANT) } returns rooms
-        every { roomRepository.saveAll(rooms) } returns rooms
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns room
+        every { roomRepository.save(room) } returns room
+        every { gameHistoryService.saveGameHistoryByRoom(room.user1, room, GameType.ONLINE) } returns emptyList()
 
-        service.updateStatusIfDeadlineAtExpired() shouldBe rooms
+        service.expireIfDue(ROOM_ID) shouldBe room
 
-        roomWithMove.winnerSide shouldBe SideType.WHITE
-        roomWithoutMoves.winnerSide shouldBe SideType.BLACK
-        rooms.forEach {
-            it.winType shouldBe FinishType.TIMEOUT
-            it.roomStatus shouldBe RoomStatus.EXPIRED
-            it.updatedAt shouldBe CURRENT_INSTANT
-        }
-        verify(exactly = 1) { roomRepository.saveAll(rooms) }
+        room.winnerSide shouldBe if (noMoves) SideType.BLACK else SideType.WHITE
+        room.history shouldBe if (noMoves) "0-1" else "1.e4  1-0"
+        room.winType shouldBe FinishType.TIMEOUT
+        room.roomStatus shouldBe RoomStatus.EXPIRED
+        room.updatedAt shouldBe CURRENT_INSTANT
+        verify(exactly = 1) { gameHistoryService.saveGameHistoryByRoom(room.user1, room, GameType.ONLINE) }
     }
 
     @Test
-    fun `updateStatusIfDeadlineAtExpired - returns empty list when no room expired`() {
+    fun `unreadable old history is retained without blocking the timeout and player histories`() {
+        val room = roomEntity(id = ROOM_ID, history = "unreadable", deadlineAt = CURRENT_INSTANT)
         every { timeService.getNowInstant() } returns CURRENT_INSTANT
-        every { roomRepository.findByExpiredDeadline(CURRENT_INSTANT) } returns emptyList()
-        every { roomRepository.saveAll(emptyList<RoomEntity>()) } returns emptyList()
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns room
+        every { roomRepository.save(room) } returns room
+        every { gameHistoryService.saveGameHistoryByRoom(any(), room, GameType.ONLINE) } returns emptyList()
 
-        service.updateStatusIfDeadlineAtExpired() shouldBe emptyList()
+        service.expireIfDue(ROOM_ID) shouldBe room
+
+        room.history shouldBe "unreadable"
+        room.winType shouldBe FinishType.TIMEOUT
+        verify { gameHistoryService.saveGameHistoryByRoom(room.user1, room, GameType.ONLINE) }
+    }
+
+    @Test
+    fun `expireIfDue rechecks candidate deadline under lock`() {
+        every { timeService.getNowInstant() } returns CURRENT_INSTANT
+        every { roomRepository.findExpiredRoomIds(CURRENT_INSTANT) } returns listOf(ROOM_ID)
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns roomEntity(id = ROOM_ID, deadlineAt = DEADLINE_AT)
+
+        service.expiredRoomIds() shouldBe listOf(ROOM_ID)
+        service.expireIfDue(ROOM_ID) shouldBe null
+
+        verify { gameHistoryService wasNot Called }
     }
 
     @Test

@@ -1,89 +1,52 @@
 package ru.chess.chessapi.service.sessions
 
-import io.mockk.Called
-import io.mockk.confirmVerified
+import io.kotest.matchers.shouldBe
 import io.mockk.every
-import io.mockk.impl.annotations.InjectMockKs
-import io.mockk.impl.annotations.MockK
-import io.mockk.junit5.MockKExtension
+import io.mockk.mockk
 import io.mockk.verify
-import io.mockk.verifyOrder
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.web.socket.CloseStatus
 import org.springframework.web.socket.WebSocketSession
 import ru.chess.chessapi.TestData.Sessions.OLD_SESSION_ID
 import ru.chess.chessapi.TestData.Sessions.SESSION_ID
 import ru.chess.chessapi.TestData.Users.USER_ID_1
 
-@ExtendWith(MockKExtension::class)
 class SessionsAggregatorServiceTest {
-    @InjectMockKs
-    private lateinit var service: SessionsAggregatorService
-    @MockK(relaxUnitFun = true)
-    private lateinit var userSessionStateService: UserSessionStateService
-    @MockK(relaxUnitFun = true)
-    private lateinit var sessionStateService: SessionStateService
-    @MockK(relaxUnitFun = true)
-    private lateinit var session: WebSocketSession
+    private val users = UserSessionStateService()
+    private val sessions = SessionStateService()
+    private val service = SessionsAggregatorService(users, sessions)
 
-    @Test
-    fun `removeOldSessionFromStates - removes known session from both states`() {
-        every { userSessionStateService.getUserIdBySession(OLD_SESSION_ID) } returns USER_ID_1
-
-        service.removeOldSessionFromStates(OLD_SESSION_ID)
-
-        verify(exactly = 1) {
-            userSessionStateService.getUserIdBySession(OLD_SESSION_ID)
-            userSessionStateService.removeByUserId(USER_ID_1)
-            sessionStateService.remove(OLD_SESSION_ID)
-        }
-        confirmVerified(userSessionStateService, sessionStateService)
+    private fun openSession(id: String): WebSocketSession = mockk(relaxUnitFun = true) {
+        every { this@mockk.id } returns id
+        every { isOpen } returns true
     }
 
     @Test
-    fun `removeOldSessionFromStates - unknown session does not change states`() {
-        every { userSessionStateService.getUserIdBySession(OLD_SESSION_ID) } returns null
+    fun `delayed close of old socket preserves replacement and retry on the same socket`() {
+        val old = openSession(OLD_SESSION_ID)
+        val current = openSession(SESSION_ID)
+        sessions.add(old)
+        sessions.add(current)
+        users.add(USER_ID_1, old)
 
-        service.removeOldSessionFromStates(OLD_SESSION_ID)
+        service.replaceForRetry(USER_ID_1, current)
+        service.replaceForRetry(USER_ID_1, current)
+        service.removeSessionFromMaps(old, CloseStatus.NORMAL)
 
-        verify(exactly = 1) { userSessionStateService.getUserIdBySession(OLD_SESSION_ID) }
-        verify { sessionStateService wasNot Called }
-        confirmVerified(userSessionStateService)
+        users.getByUserId(USER_ID_1) shouldBe current
+        sessions.get(SESSION_ID) shouldBe current
+        sessions.get(OLD_SESSION_ID) shouldBe null
+        verify(exactly = 0) { current.close(any()) }
     }
 
     @Test
-    fun `removeSessionFromMaps - removes mappings then closes session with supplied status`() {
-        val closeStatus = CloseStatus.GOING_AWAY
-        every { session.id } returns SESSION_ID
-        every { userSessionStateService.getUserIdBySession(SESSION_ID) } returns USER_ID_1
-
-        service.removeSessionFromMaps(session, closeStatus)
-
-        verify(exactly = 1) {
-            userSessionStateService.getUserIdBySession(SESSION_ID)
-            userSessionStateService.removeByUserId(USER_ID_1)
-            sessionStateService.remove(SESSION_ID)
-            session.close(closeStatus)
-        }
-        verifyOrder {
-            userSessionStateService.removeByUserId(USER_ID_1)
-            sessionStateService.remove(SESSION_ID)
-            session.close(closeStatus)
-        }
-        confirmVerified(userSessionStateService, sessionStateService)
-    }
-
-    @Test
-    fun `removeSessionFromMaps - unknown session is not closed`() {
-        every { session.id } returns SESSION_ID
-        every { userSessionStateService.getUserIdBySession(SESSION_ID) } returns null
-
-        service.removeSessionFromMaps(session, CloseStatus.NORMAL)
-
-        verify(exactly = 1) { userSessionStateService.getUserIdBySession(SESSION_ID) }
-        verify(exactly = 0) { session.close(any()) }
-        verify { sessionStateService wasNot Called }
-        confirmVerified(userSessionStateService)
+    fun `close removes current mappings and closes open transport`() {
+        val current = openSession(SESSION_ID)
+        users.add(USER_ID_1, current)
+        sessions.add(current)
+        service.removeSessionFromMaps(current, CloseStatus.SERVER_ERROR)
+        users.getByUserId(USER_ID_1) shouldBe null
+        sessions.get(SESSION_ID) shouldBe null
+        verify(exactly = 1) { current.close(CloseStatus.SERVER_ERROR) }
     }
 }

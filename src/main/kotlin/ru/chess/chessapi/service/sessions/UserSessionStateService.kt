@@ -19,11 +19,15 @@ class UserSessionStateService {
     }
 
     fun getByUserId(userId: UUID?): WebSocketSession? {
-        return userIdToSession[userId]
+        return userId?.let(userIdToSession::get)
     }
 
-    fun removeByUserId(userId: UUID) {
-        userIdToSession.remove(userId)
+    fun replace(userId: UUID, session: WebSocketSession): WebSocketSession? {
+        return userIdToSession.put(userId, session)
+    }
+
+    fun removeIfCurrent(userId: UUID, session: WebSocketSession) {
+        userIdToSession.remove(userId, session)
     }
 
     fun getUserIdBySession(sessionId: String): UUID? {

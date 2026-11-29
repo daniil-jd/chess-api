@@ -3,7 +3,6 @@ package ru.chess.chessapi.service
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -12,6 +11,7 @@ import net.javacrumbs.shedlock.core.LockAssert
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -33,9 +33,9 @@ import org.springframework.transaction.annotation.EnableTransactionManagement
 import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
+import ru.chess.chessapi.TestData.Models.Request.roomHistorySaveRequest
 import ru.chess.chessapi.entity.RoomEntity
 import ru.chess.chessapi.entity.UserEntity
-import ru.chess.chessapi.exception.ActiveRoomDoesNotExistByUserIdException
 import ru.chess.chessapi.repository.RoomRepository
 import ru.chess.chessapi.repository.UserRepository
 import ru.chess.chessapi.service.messagetype.MatchFinishProcessor
@@ -84,12 +84,12 @@ class MatchFinishRaceIT {
         HibernateJpaAutoConfiguration::class,
         LiquibaseAutoConfiguration::class,
     )
-    @EnableTransactionManagement
+    @EnableTransactionManagement(proxyTargetClass = true)
     @EntityScan(basePackageClasses = [UserEntity::class])
     @EnableJpaRepositories(basePackageClasses = [UserRepository::class])
     @Import(
         MatchFinishProcessor::class, RoomDeadlineScheduler::class, DistributorService::class,
-        UserRoomCandidateService::class, UserService::class, RoomService::class,
+        UserRoomCandidateService::class, UserService::class, RoomService::class, GameHistoryService::class, RoomHistorySaveService::class,
         AuthCodeService::class, WsSender::class, UserSessionStateService::class,
         RoomAcceptedMessagesStateService::class,
     )
@@ -104,6 +104,8 @@ class MatchFinishRaceIT {
         }
     }
 
+    @Autowired private lateinit var historySave: RoomHistorySaveService
+    @Autowired private lateinit var roomService: RoomService
     @Autowired private lateinit var processor: MatchFinishProcessor
     @Autowired private lateinit var scheduler: RoomDeadlineScheduler
     @Autowired private lateinit var transactionManager: PlatformTransactionManager
@@ -140,10 +142,10 @@ class MatchFinishRaceIT {
     fun cleanUpRoom() {
         now.remove()
         if (!this::roomId.isInitialized) return
-        sessions.removeByUserId(whiteId)
-        sessions.removeByUserId(blackId)
+        for (id in listOf(whiteId, blackId)) sessions.getByUserId(id)?.let { sessions.removeIfCurrent(id, it) }
         acceptedMoves.clearByRoomId(roomId)
         TransactionTemplate(transactionManager).executeWithoutResult {
+            JdbcTemplate(dataSource).update("delete from game_history where room_id = ?", roomId)
             roomRepository.deleteById(roomId)
             userRepository.deleteAllById(listOf(whiteId, blackId))
         }
@@ -190,15 +192,12 @@ class MatchFinishRaceIT {
                     }
                 }
                 val firstPid = firstReturned.get(10, SECONDS)
-                val second = executor.submit<Boolean> {
+                val second = executor.submit<Unit> {
                     try {
                         TransactionTemplate(transactionManager).executeWithoutResult {
                             secondEntered.complete(jdbc.queryForObject("select pg_backend_pid()", Int::class.java)!!)
                             finish(!timeoutFirst)
                         }
-                        false
-                    } catch (_: ActiveRoomDoesNotExistByUserIdException) {
-                        true
                     } finally {
                         now.remove()
                     }
@@ -215,20 +214,18 @@ class MatchFinishRaceIT {
                 second.isDone shouldBe false
                 releaseFirst.countDown()
                 first.get(10, SECONDS)
-                second.get(10, SECONDS) shouldBe timeoutFirst
+                second.get(10, SECONDS)
 
                 // A repeated scheduler tick or client request must not send another result.
                 finish(true)
-                shouldThrow<ActiveRoomDoesNotExistByUserIdException> {
-                    TransactionTemplate(transactionManager).executeWithoutResult { finish(false) }
-                }
+                TransactionTemplate(transactionManager).executeWithoutResult { finish(false) }
                 val room = roomRepository.findById(roomId).orElseThrow()
                 room.lastMoveSide shouldBe SideType.WHITE
                 room.deadlineAt shouldBe deadline
                 room.roomStatus shouldBe if (timeoutFirst) RoomStatus.EXPIRED else RoomStatus.FINISHED
                 room.winType shouldBe if (timeoutFirst) FinishType.TIMEOUT else FinishType.DRAW
                 room.winnerSide shouldBe if (timeoutFirst) SideType.WHITE else null
-                room.history shouldBe if (timeoutFirst) "e4" else "e4 DRAW"
+                room.history shouldBe if (timeoutFirst) "1.e4  1-0" else "1.e4  1/2-1/2"
                 whiteMessages.size shouldBe if (timeoutFirst) 1 else 0
                 blackMessages.size shouldBe 1
                 (whiteMessages + blackMessages).forEach { message ->
@@ -244,6 +241,96 @@ class MatchFinishRaceIT {
                 executor.shutdownNow()
                 check(executor.awaitTermination(20, SECONDS)) { "Finish workers did not stop" }
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `server timeout saves both histories without either client and survives later saves`(noMoves: Boolean) {
+        val jdbc = JdbcTemplate(dataSource)
+        if (noMoves) jdbc.update("update chess_rooms_2 set history = null, last_move_side = null where id = ?", roomId)
+        now.set(deadline)
+        roomService.expireIfDue(roomId)?.id shouldBe roomId
+        val winner = if (noMoves) blackId else whiteId
+        val loser = if (noMoves) whiteId else blackId
+        val request = roomHistorySaveRequest(room = roomId, finishType = FinishType.CHECKMATE)
+            .copy(backendUserId = whiteId, history = "stale client history")
+        historySave.saveHistory(request)
+        historySave.saveHistory(request.copy(backendUserId = blackId, userSide = SideType.BLACK))
+        roomService.expireIfDue(roomId) shouldBe null
+
+        val saved = roomRepository.findById(roomId).orElseThrow()
+        saved.winType shouldBe FinishType.TIMEOUT
+        saved.roomStatus shouldBe RoomStatus.EXPIRED
+        saved.history shouldBe if (noMoves) "0-1" else "1.e4  1-0"
+        fun checkPlayer(id: UUID, expectedStatus: String, points: Int) {
+            val history = jdbc.queryForMap("select user_game_status, points, match_number from game_history where room_id = ? and user_id = ?", roomId, id)
+            history["user_game_status"] shouldBe expectedStatus
+            history["points"] shouldBe points
+            history["match_number"] shouldBe 1
+            userRepository.findById(id).orElseThrow().totalPoints shouldBe points.toLong()
+        }
+        checkPlayer(winner, "WIN", 50)
+        checkPlayer(loser, "LOSE", 20)
+    }
+
+    @Test
+    fun `ordinary HTTP finish notifies opponent and clears moves only after commit`() {
+        val replies = CopyOnWriteArrayList<JsonNode>()
+        sessions.add(blackId, session("http-opponent", replies))
+        val move = ru.chess.chessapi.TestData.Models.Message.moveAcceptedMessage().copy(room = roomId)
+        acceptedMoves.addMessage(roomId, move)
+        val request = roomHistorySaveRequest(room = roomId).copy(backendUserId = whiteId)
+        val tx = TransactionTemplate(transactionManager)
+
+        tx.executeWithoutResult { status ->
+            historySave.saveHistory(request)
+            replies.size shouldBe 0
+            acceptedMoves.getMessagesByRoomId(roomId) shouldBe listOf(move)
+            status.setRollbackOnly()
+        }
+        roomRepository.findById(roomId).orElseThrow().roomStatus shouldBe RoomStatus.ACTIVE
+        replies.size shouldBe 0
+        acceptedMoves.getMessagesByRoomId(roomId) shouldBe listOf(move)
+
+        historySave.saveHistory(request)
+        historySave.saveHistory(request)
+        roomRepository.findById(roomId).orElseThrow().roomStatus shouldBe RoomStatus.FINISHED
+        acceptedMoves.getMessagesByRoomId(roomId) shouldBe emptyList()
+        replies.single().path("messageType").asText() shouldBe "MATCH_FINISHED"
+        userRepository.findById(whiteId).orElseThrow().totalPoints shouldBe 50L
+    }
+
+    @Test
+    @Timeout(45)
+    fun `concurrent history saves for different rooms preserve both players points and match numbers`() {
+        val jdbc = JdbcTemplate(dataSource)
+        val secondId = TransactionTemplate(transactionManager).execute {
+            val room = roomRepository.findById(roomId).orElseThrow()
+            roomRepository.save(room.copy(id = null, user1 = room.user2, user1Side = SideType.BLACK,
+                user2 = room.user1, user2Side = SideType.WHITE)).id!!
+        }!!
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val saves = listOf(roomId, secondId).map { id ->
+                executor.submit {
+                    check(start.await(10, SECONDS))
+                    historySave.saveHistory(roomHistorySaveRequest(room = id).copy(backendUserId = whiteId))
+                }
+            }
+            start.countDown()
+            saves.forEach { it.get(15, SECONDS) }
+            for (id in listOf(whiteId, blackId)) {
+                jdbc.queryForList("select match_number from game_history where user_id = ? order by match_number", Int::class.java, id) shouldBe listOf(1, 2)
+            }
+            userRepository.findById(whiteId).orElseThrow().totalPoints shouldBe 100L
+            userRepository.findById(blackId).orElseThrow().totalPoints shouldBe 40L
+        } finally {
+            executor.shutdownNow()
+            check(executor.awaitTermination(10, SECONDS))
+            jdbc.update("delete from game_history where room_id = ?", secondId)
+            roomRepository.deleteById(secondId)
         }
     }
 

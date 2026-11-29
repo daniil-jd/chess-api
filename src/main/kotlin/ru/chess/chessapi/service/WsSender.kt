@@ -3,6 +3,8 @@ package ru.chess.chessapi.service
 import com.fasterxml.jackson.databind.ObjectMapper
 import mu.KotlinLogging
 import org.springframework.stereotype.Service
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import ru.chess.chessapi.entity.RoomEntity
@@ -30,14 +32,29 @@ class WsSender(
         wsSession: WebSocketSession
     ) {
         try {
-            wsSession.sendMessage(TextMessage(mapper.writeValueAsString(message)))
+            val text = TextMessage(mapper.writeValueAsString(message))
+            // Tomcat's standard WebSocket session does not allow concurrent writes.
+            synchronized(wsSession) { wsSession.sendMessage(text) }
         } catch (ex: IOException) {
-            logger.warn {
-                "can't send message $message to user ($userId), something wrong with ws session " +
-                    "(id: ${wsSession.id}, is open: ${wsSession.isOpen}), error: ${ex.message}"
-            }
+            logger.warn { "Could not send ${message.messageType} to session ${wsSession.id}: ${ex.message}" }
+            return
+        } catch (ex: IllegalStateException) {
+            logger.warn { "Could not send ${message.messageType} to session ${wsSession.id}: ${ex.message}" }
+            return
         }
         logger.info { "successfully sent message to user: $message, user: $userId" }
+    }
+
+    fun sendAfterCommit(userId: UUID, message: MessageDto) {
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() {
+                try {
+                    sendMessageIfSessionExist(userId, message)
+                } catch (ex: Exception) {
+                    logger.warn { "Could not deliver committed ${message.messageType} to $userId (${ex.javaClass.simpleName})" }
+                }
+            }
+        })
     }
 
     fun sendMessageIfSessionExist(userIdToSend: UUID, message: MessageDto) {

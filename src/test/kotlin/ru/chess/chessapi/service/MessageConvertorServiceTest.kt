@@ -61,6 +61,16 @@ class MessageConvertorServiceTest {
     }
 
     @Test
+    fun `retry accepts the Unity roomId and legacy requests without it`() {
+        val converter = MessageConvertorService(jacksonObjectMapper())
+        val request = requestForWsRetryMessage().copy(sessionId = null)
+        val unity = """{"messageType":"WS_RETRY","backendUserId":"$USER_ID_1","roomId":"$ROOM_ID"}"""
+        val legacy = """{"messageType":"WS_RETRY","backendUserId":"$USER_ID_1"}"""
+        converter.convertMessageDtoFromTextMessage(TextMessage(unity)) shouldBe request.copy(roomId = ROOM_ID)
+        converter.convertMessageDtoFromTextMessage(TextMessage(legacy)) shouldBe request
+    }
+
+    @Test
     fun `server timeout event is not a client command`() {
         val realMapper = jacksonObjectMapper()
         val event = matchFinishedMessage(finishType = FinishType.TIMEOUT).copy(messageType = MessageType.MATCH_FINISHED_WS)

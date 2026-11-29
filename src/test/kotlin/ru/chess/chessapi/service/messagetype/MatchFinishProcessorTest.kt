@@ -25,7 +25,10 @@ import ru.chess.chessapi.TestData.Rooms.ROOM_ID
 import ru.chess.chessapi.TestData.Users.USER_ID_1
 import ru.chess.chessapi.TestData.Users.USER_ID_2
 import ru.chess.chessapi.service.DistributorService
+import ru.chess.chessapi.service.RoomService
+import ru.chess.chessapi.service.TimeService
 import ru.chess.chessapi.service.WsSender
+import ru.chess.chessapi.TestData.Rooms.CURRENT_INSTANT
 import ru.chess.chessapi.service.sessions.UserSessionStateService
 import ru.chess.chessapi.service.sessions.RoomAcceptedMessagesStateService
 import ru.chess.chessapi.web.websocket.message.enums.FinishType
@@ -36,6 +39,8 @@ import java.util.UUID
 class MatchFinishProcessorTest {
     @InjectMockKs
     private lateinit var processor: MatchFinishProcessor
+    @MockK private lateinit var roomService: RoomService
+    @MockK private lateinit var timeService: TimeService
     @MockK(relaxUnitFun = true)
     private lateinit var distributorService: DistributorService
     @MockK(relaxUnitFun = true)
@@ -49,20 +54,19 @@ class MatchFinishProcessorTest {
 
     @BeforeEach
     fun setup() {
+        every { timeService.getNowInstant() } returns CURRENT_INSTANT
         every { session.id } returns SESSION_ID
         every { userSessionStateService.getUserIdBySession(SESSION_ID) } returns USER_ID_1
-        every { distributorService.findRoomById(ROOM_ID) } returns roomEntity(id = ROOM_ID)
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns roomEntity(id = ROOM_ID)
     }
 
     @ParameterizedTest
     @CsvSource(
         "CHECKMATE, WHITE, WHITE, false", "CHECKMATE, BLACK, WHITE, true",
         "SURRENDER, WHITE, WHITE, true", "SURRENDER, BLACK, WHITE, false",
-        "TIMEOUT, WHITE, WHITE, true", "TIMEOUT, BLACK, WHITE, false",
         "DRAW, WHITE, WHITE, true", "DRAW, BLACK, WHITE, false",
         "CHECKMATE, WHITE, BLACK, true", "CHECKMATE, BLACK, BLACK, false",
         "SURRENDER, WHITE, BLACK, false", "SURRENDER, BLACK, BLACK, true",
-        "TIMEOUT, WHITE, BLACK, false", "TIMEOUT, BLACK, BLACK, true",
         "DRAW, WHITE, BLACK, false", "DRAW, BLACK, BLACK, true"
     )
     fun `process - notifies other player and clears accepted moves`(
@@ -73,24 +77,24 @@ class MatchFinishProcessorTest {
             id = ROOM_ID, user1Side = user1Side,
             user2Side = if (user1Side == SideType.WHITE) SideType.BLACK else SideType.WHITE
         )
-        every { distributorService.findRoomById(ROOM_ID) } returns room
-        every { distributorService.updateRoomHistoryWhenMatchIsOver(ROOM_ID, winnerSide, finishType) } returns room
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns room
+        every { distributorService.finishLockedRoom(room, winnerSide, finishType) } returns room
         val recipient = if (sendToUser1) USER_ID_1 else USER_ID_2
 
         processor.process(message, session)
 
         verify(exactly = 1) {
-            distributorService.findRoomById(ROOM_ID)
+            roomService.findRoomByIdForUpdate(ROOM_ID)
             userSessionStateService.getUserIdBySession(SESSION_ID)
-            distributorService.updateRoomHistoryWhenMatchIsOver(ROOM_ID, winnerSide, finishType)
-            wsSender.sendMessageIfSessionExist(recipient, message)
-            roomAcceptedMessagesStateService.clearByRoomId(ROOM_ID)
+            distributorService.finishLockedRoom(room, winnerSide, finishType)
+            wsSender.sendAfterCommit(recipient, message)
+            roomAcceptedMessagesStateService.clearAfterCommit(ROOM_ID)
         }
         verifyOrder {
-            distributorService.findRoomById(ROOM_ID)
-            distributorService.updateRoomHistoryWhenMatchIsOver(ROOM_ID, winnerSide, finishType)
-            wsSender.sendMessageIfSessionExist(recipient, message)
-            roomAcceptedMessagesStateService.clearByRoomId(ROOM_ID)
+            roomService.findRoomByIdForUpdate(ROOM_ID)
+            distributorService.finishLockedRoom(room, winnerSide, finishType)
+            wsSender.sendAfterCommit(recipient, message)
+            roomAcceptedMessagesStateService.clearAfterCommit(ROOM_ID)
         }
         confirmVerified(distributorService, wsSender, roomAcceptedMessagesStateService, userSessionStateService)
     }
@@ -104,19 +108,19 @@ class MatchFinishProcessorTest {
         val sender = if (firstSender) USER_ID_1 else USER_ID_2
         val opponent = if (firstSender) USER_ID_2 else USER_ID_1
         every { userSessionStateService.getUserIdBySession(SESSION_ID) } returns sender
-        every { distributorService.findRoomById(ROOM_ID) } returns room
-        every { distributorService.updateRoomHistoryWhenMatchIsOver(ROOM_ID, null, FinishType.DRAW) } returns room
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns room
+        every { distributorService.finishLockedRoom(room, null, FinishType.DRAW) } returns room
 
         processor.process(message, session)
 
         verifyOrder {
             userSessionStateService.getUserIdBySession(SESSION_ID)
-            distributorService.findRoomById(ROOM_ID)
-            distributorService.updateRoomHistoryWhenMatchIsOver(ROOM_ID, null, FinishType.DRAW)
-            wsSender.sendMessageIfSessionExist(opponent, message)
-            roomAcceptedMessagesStateService.clearByRoomId(ROOM_ID)
+            roomService.findRoomByIdForUpdate(ROOM_ID)
+            distributorService.finishLockedRoom(room, null, FinishType.DRAW)
+            wsSender.sendAfterCommit(opponent, message)
+            roomAcceptedMessagesStateService.clearAfterCommit(ROOM_ID)
         }
-        verify(exactly = 1) { wsSender.sendMessageIfSessionExist(any(), any()) }
+        verify(exactly = 1) { wsSender.sendAfterCommit(any(), any()) }
         confirmVerified(wsSender, distributorService, roomAcceptedMessagesStateService, userSessionStateService)
     }
 
@@ -136,24 +140,37 @@ class MatchFinishProcessorTest {
 
         processor.process(matchFinishedMessage(null, FinishType.DRAW), session)
 
-        verify(exactly = 0) { distributorService.updateRoomHistoryWhenMatchIsOver(any(), any(), any()) }
+        verify(exactly = 0) { distributorService.finishLockedRoom(any(), any(), any()) }
         verify { listOf(wsSender, roomAcceptedMessagesStateService) wasNot Called }
     }
 
     @Test
+    fun `timeout is decided by the scheduler even if a client claims a winner`() {
+        processor.process(matchFinishedMessage(SideType.WHITE, FinishType.TIMEOUT), session)
+        verify { listOf(distributorService, wsSender, roomAcceptedMessagesStateService) wasNot Called }
+    }
+
+    @Test
+    fun `regular finish after deadline leaves outcome to scheduler`() {
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns roomEntity(id = ROOM_ID, deadlineAt = CURRENT_INSTANT)
+        processor.process(matchFinishedMessage(), session)
+        verify { listOf(distributorService, wsSender, roomAcceptedMessagesStateService) wasNot Called }
+    }
+
+    @Test
     fun `missing room does not finish or notify`() {
-        every { distributorService.findRoomById(ROOM_ID) } returns null
+        every { roomService.findRoomByIdForUpdate(ROOM_ID) } returns null
 
         processor.process(matchFinishedMessage(), session)
 
-        verify(exactly = 0) { distributorService.updateRoomHistoryWhenMatchIsOver(any(), any(), any()) }
+        verify(exactly = 0) { distributorService.finishLockedRoom(any(), any(), any()) }
         verify { listOf(wsSender, roomAcceptedMessagesStateService) wasNot Called }
     }
 
     @Test
     fun `process - does not notify or clear moves when finish fails`() {
         val failure = IllegalStateException("Cannot finish match")
-        every { distributorService.updateRoomHistoryWhenMatchIsOver(any(), any(), any()) } throws failure
+        every { distributorService.finishLockedRoom(any(), any(), any()) } throws failure
 
         shouldThrow<IllegalStateException> { processor.process(matchFinishedMessage(), session) } shouldBe failure
 
