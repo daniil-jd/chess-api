@@ -268,12 +268,14 @@ object TestData {
                 authCode: String? = AUTH_CODE_1,
                 isBot: Boolean = false,
                 id: UUID? = null,
-                serialNumber: Long? = null
+                serialNumber: Long? = null,
+                crazygamesId: String? = null
             ) = UserEntity(
                 id = id,
                 serialNumber = serialNumber,
                 username = username,
                 signature = signature,
+                crazygamesId = crazygamesId,
                 totalPoints = points,
                 authCode = authCode,
                 isBot = isBot

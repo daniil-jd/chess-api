@@ -19,6 +19,7 @@ import ru.chess.chessapi.TestData.Users.USERNAME_1
 import ru.chess.chessapi.exception.UserDoesNotExistException
 import ru.chess.chessapi.service.DistributorService
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
+import ru.chess.chessapi.web.dto.request.CrazyGamesAuthRequest
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
 import ru.chess.chessapi.web.dto.response.AuthResponse
 
@@ -38,6 +39,17 @@ class AuthenticationControllerTest {
         controller.bySignature(request) shouldBe expected
 
         verify(exactly = 1) { distributorService.authBySignature(request) }
+        confirmVerified(distributorService)
+    }
+
+    @Test
+    fun `byCrazyGames - forwards JWT and returns authentication result`() {
+        val expected = AuthResponse(USER_ID_1, USERNAME_1)
+        every { distributorService.authByCrazyGamesToken("signed.jwt.token") } returns expected
+
+        controller.byCrazyGames(CrazyGamesAuthRequest("signed.jwt.token")) shouldBe expected
+
+        verify(exactly = 1) { distributorService.authByCrazyGamesToken("signed.jwt.token") }
         confirmVerified(distributorService)
     }
 

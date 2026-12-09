@@ -44,6 +44,8 @@ import ru.chess.chessapi.TestData.Users.USERNAME_5
 import ru.chess.chessapi.entity.MatchmakingLockEntity
 import ru.chess.chessapi.exception.UserDoesNotExistException
 import ru.chess.chessapi.repository.MatchmakingLockRepository
+import ru.chess.chessapi.service.crazygames.CrazyGamesAuthService
+import ru.chess.chessapi.service.crazygames.CrazyGamesIdentity
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
 import ru.chess.chessapi.web.dto.request.UserChangeNameRequest
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
@@ -69,6 +71,8 @@ class DistributorServiceTest {
     private lateinit var timeService: TimeService
     @MockK
     private lateinit var matchmakingLockRepository: MatchmakingLockRepository
+    @MockK
+    private lateinit var crazyGamesAuthService: CrazyGamesAuthService
 
     @BeforeEach
     fun prepareMatchmakingLock() {
@@ -374,6 +378,20 @@ class DistributorServiceTest {
         service.authBySignature(AuthBySignatureRequest(signature, USERNAME_1)) shouldBe AuthResponse(USER_ID_2, USERNAME_2)
 
         verify(exactly = 1) { userService.searchOrCreateUserBySignatureAndId(signature, null, USERNAME_1) }
+    }
+
+    @Test
+    fun `authByCrazyGamesToken - verifies provider identity and returns backend user`() {
+        val user = userEntity(id = USER_ID_2, username = USERNAME_2, crazygamesId = "cg-user")
+        every { crazyGamesAuthService.verify("jwt") } returns CrazyGamesIdentity("cg-user", USERNAME_1)
+        every {
+            userService.searchOrCreateUserBySignatureAndId(null, null, USERNAME_1, "cg-user")
+        } returns user
+
+        service.authByCrazyGamesToken("jwt") shouldBe AuthResponse(USER_ID_2, USERNAME_2)
+
+        verify(exactly = 1) { crazyGamesAuthService.verify("jwt") }
+        verify(exactly = 1) { userService.searchOrCreateUserBySignatureAndId(null, null, USERNAME_1, "cg-user") }
     }
 
     @Test
