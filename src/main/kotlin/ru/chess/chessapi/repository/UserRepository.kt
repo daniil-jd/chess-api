@@ -18,6 +18,8 @@ interface UserRepository : JpaRepository<UserEntity, UUID> {
 
     fun findBySignature(signature: String): UserEntity?
 
+    fun findByCrazygamesId(crazygamesId: String): UserEntity?
+
     fun findByAuthCode(authCode: String): UserEntity?
 
     @Query(

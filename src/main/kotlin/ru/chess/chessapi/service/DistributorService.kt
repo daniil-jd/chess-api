@@ -6,10 +6,10 @@ import org.springframework.transaction.annotation.Transactional
 import ru.chess.chessapi.entity.RoomEntity
 import ru.chess.chessapi.entity.UserEntity
 import ru.chess.chessapi.entity.UserRoomCandidateEntity
-import ru.chess.chessapi.exception.ActiveRoomDoesNotExistException
 import ru.chess.chessapi.exception.UserDoesNotExistException
 import ru.chess.chessapi.model.CandidatePair
 import ru.chess.chessapi.repository.MatchmakingLockRepository
+import ru.chess.chessapi.service.crazygames.CrazyGamesAuthService
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
 import ru.chess.chessapi.web.dto.request.UserChangeNameRequest
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
@@ -30,6 +30,7 @@ class DistributorService(
     private val authCodeService: AuthCodeService,
     private val timeService: TimeService,
     private val matchmakingLockRepository: MatchmakingLockRepository,
+    private val crazyGamesAuthService: CrazyGamesAuthService,
 ) {
 
     private val logger = KotlinLogging.logger {}
@@ -238,6 +239,18 @@ class DistributorService(
                 playerName = username
             )
         }
+    }
+
+    @Transactional
+    fun authByCrazyGamesToken(token: String): AuthResponse {
+        val crazyGamesIdentity = crazyGamesAuthService.verify(token)
+        val user = userService.searchOrCreateUserBySignatureAndId(
+            signature = null,
+            backendUserId = null,
+            username = crazyGamesIdentity.username ?: "CrazyGames player",
+            crazyGamesId = crazyGamesIdentity.userId
+        )
+        return AuthResponse(user.id!!, user.username)
     }
 
     @Transactional

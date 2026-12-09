@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.multipart.support.MissingServletRequestPartException
 import ru.chess.chessapi.exception.UserDoesNotExistException
+import ru.chess.chessapi.service.crazygames.CrazyGamesTokenInvalidException
 
 @RestControllerAdvice
 class RestControllerErrorHandler {
@@ -37,6 +38,13 @@ class RestControllerErrorHandler {
     fun handleUserDoesNotExistException(e: UserDoesNotExistException): ErrorResponse {
         log.error { e.message }
         return ErrorResponse("Bad request: user not found")
+    }
+
+    @ExceptionHandler(CrazyGamesTokenInvalidException::class)
+    @ResponseStatus(HttpStatus.UNAUTHORIZED)
+    fun handleInvalidCrazyGamesToken(e: CrazyGamesTokenInvalidException): ErrorResponse {
+        log.warn { e.message }
+        return ErrorResponse("Unauthorized: invalid CrazyGames token")
     }
 
     @ExceptionHandler(MissingServletRequestParameterException::class)
