@@ -3,6 +3,8 @@ package ru.chess.chessapi.service
 import com.fasterxml.jackson.databind.ObjectMapper
 import mu.KotlinLogging
 import org.springframework.stereotype.Service
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.socket.TextMessage
 import org.springframework.web.socket.WebSocketSession
 import ru.chess.chessapi.entity.RoomEntity
@@ -19,8 +21,7 @@ import java.util.*
 @Service
 class WsSender(
     private val mapper: ObjectMapper,
-    private val userSessionStateService: UserSessionStateService,
-    private val timeService: TimeService
+    private val userSessionStateService: UserSessionStateService
 ) {
 
     private val logger = KotlinLogging.logger {}
@@ -31,14 +32,29 @@ class WsSender(
         wsSession: WebSocketSession
     ) {
         try {
-            wsSession.sendMessage(TextMessage(mapper.writeValueAsString(message)))
+            val text = TextMessage(mapper.writeValueAsString(message))
+            // Tomcat's standard WebSocket session does not allow concurrent writes.
+            synchronized(wsSession) { wsSession.sendMessage(text) }
         } catch (ex: IOException) {
-            logger.warn {
-                "can't send message $message to user ($userId), something wrong with ws session " +
-                    "(id: ${wsSession.id}, is open: ${wsSession.isOpen}), error: ${ex.message}"
-            }
+            logger.warn { "Could not send ${message.messageType} to session ${wsSession.id}: ${ex.message}" }
+            return
+        } catch (ex: IllegalStateException) {
+            logger.warn { "Could not send ${message.messageType} to session ${wsSession.id}: ${ex.message}" }
+            return
         }
         logger.info { "successfully sent message to user: $message, user: $userId" }
+    }
+
+    fun sendAfterCommit(userId: UUID, message: MessageDto) {
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() {
+                try {
+                    sendMessageIfSessionExist(userId, message)
+                } catch (ex: Exception) {
+                    logger.warn { "Could not deliver committed ${message.messageType} to $userId (${ex.javaClass.simpleName})" }
+                }
+            }
+        })
     }
 
     fun sendMessageIfSessionExist(userIdToSend: UUID, message: MessageDto) {
@@ -56,6 +72,7 @@ class WsSender(
         userId: UUID,
         moveAcceptedMessages: List<MoveAcceptedMessage>,
         roomCreatedAt: Instant?,
+        roomId: UUID?,
         session: WebSocketSession
     ) {
         userSessionStateService.add(userId, session)
@@ -63,6 +80,7 @@ class WsSender(
             messageType = MessageType.NEW_WS,
             backendUserId = userId,
             sessionId = session.id,
+            room = roomId,
             turns = moveAcceptedMessages,
             matchServerTimeMs = roomCreatedAt?.toEpochMilli()
         )
@@ -74,6 +92,7 @@ class WsSender(
         val user1Side = room.user1Side
         val user2 = room.user2
         val user2Side = room.user2Side
+        val matchServerTimeMs = room.createdAt.toEpochMilli()
 
         val session1 = userSessionStateService.getByUserId(user1.id!!)
         val session2 = userSessionStateService.getByUserId(user2.id!!)
@@ -84,7 +103,7 @@ class WsSender(
             opponentName = user2.username,
             playerSide = user1Side,
             sessionId = session1!!.id,
-            matchServerTimeMs = room.updatedAt ?: timeService.getNowInstant()
+            matchServerTimeMs = matchServerTimeMs
         )
         sendMessage(user1.id!!, message1, session1)
 
@@ -94,7 +113,7 @@ class WsSender(
             opponentName = user1.username,
             playerSide = user2Side,
             sessionId = session2!!.id,
-            matchServerTimeMs = room.updatedAt ?: timeService.getNowInstant()
+            matchServerTimeMs = matchServerTimeMs
         )
         sendMessage(user2.id!!, message2, session2)
     }

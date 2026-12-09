@@ -6,6 +6,7 @@ import io.mockk.*
 import io.mockk.impl.annotations.InjectMockKs
 import io.mockk.impl.annotations.MockK
 import io.mockk.junit5.MockKExtension
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -21,8 +22,11 @@ import ru.chess.chessapi.TestData.Users.USER_ID_2
 import ru.chess.chessapi.entity.GameHistory
 import ru.chess.chessapi.entity.GameHistoryId
 import ru.chess.chessapi.exception.RoomDoesNotExistException
+import ru.chess.chessapi.exception.MatchIsNotOverException
 import ru.chess.chessapi.exception.UserNotInRoomException
 import ru.chess.chessapi.model.GameStatsProjection
+import ru.chess.chessapi.repository.RoomRepository
+import ru.chess.chessapi.repository.UserRepository
 import ru.chess.chessapi.repository.GameHistoryRepository
 import ru.chess.chessapi.web.dto.request.FavouriteRequest
 import ru.chess.chessapi.web.dto.response.FavouriteRoomResponse
@@ -37,9 +41,17 @@ class GameHistoryServiceTest {
     @MockK(relaxUnitFun = true)
     private lateinit var gameHistoryRepository: GameHistoryRepository
     @MockK(relaxUnitFun = true)
-    private lateinit var roomService: RoomService
+    private lateinit var roomRepository: RoomRepository
     @MockK(relaxUnitFun = true)
-    private lateinit var userService: UserService
+    private lateinit var userRepository: UserRepository
+
+    @BeforeEach
+    fun prepareRepositories() {
+        every { userRepository.lockHistoryPlayers(any()) } returns listOf(USER_ID_1, USER_ID_2)
+        every { userRepository.addMatchPoints(any(), any()) } returns 1
+        every { gameHistoryRepository.findById(any()) } returns Optional.empty()
+        every { gameHistoryRepository.save(any<GameHistory>()) } answers { firstArg() }
+    }
 
     @Test
     fun `saveGameHistoryByRoom - existing history avoids duplicate points and writes`() {
@@ -47,11 +59,30 @@ class GameHistoryServiceTest {
         val history = gameHistory(room.user1, room)
         every { gameHistoryRepository.findById(history.id) } returns Optional.of(history)
 
-        service.saveGameHistoryByRoom(room.user1, room, GameType.ONLINE) shouldBe listOf(history)
+        val opponent = gameHistory(room.user2, room)
+        every { gameHistoryRepository.findById(opponent.id) } returns Optional.of(opponent)
+
+        service.saveGameHistoryByRoom(room.user1, room, GameType.ONLINE) shouldBe listOf(history, opponent)
 
         verify(exactly = 1) { gameHistoryRepository.findById(history.id) }
+        verify(exactly = 1) { gameHistoryRepository.findById(opponent.id) }
         confirmVerified(gameHistoryRepository)
-        verify { userService wasNot Called }
+        verify(exactly = 0) { userRepository.addMatchPoints(any(), any()) }
+    }
+
+    @Test
+    fun `existing player history is preserved when completing the opponent's missing history`() {
+        val room = roomEntity(id = ROOM_ID, winnerSide = SideType.WHITE)
+        val existing = gameHistory(room.user1, room, favourite = true)
+        every { gameHistoryRepository.findById(existing.id) } returns Optional.of(existing)
+        every { gameHistoryRepository.maxMatchNumberForUser(USER_ID_2) } returns 1
+
+        val result = service.saveGameHistoryByRoom(room.user1, room, GameType.ONLINE)
+
+        result[0] shouldBe existing
+        result[1].matchNumber shouldBe 2
+        verify(exactly = 0) { userRepository.addMatchPoints(USER_ID_1, any()) }
+        verify(exactly = 1) { userRepository.addMatchPoints(USER_ID_2, 20) }
     }
 
     @ParameterizedTest
@@ -70,7 +101,6 @@ class GameHistoryServiceTest {
         every { gameHistoryRepository.findById(GameHistoryId(USER_ID_1, ROOM_ID)) } returns Optional.empty()
         every { gameHistoryRepository.maxMatchNumberForUser(USER_ID_1) } returns 4
         every { gameHistoryRepository.maxMatchNumberForUser(USER_ID_2) } returns 9
-        every { gameHistoryRepository.saveAllAndFlush(any<List<GameHistory>>()) } answers { firstArg() }
         val expected = listOf(
             gameHistory(room.user1, room, matchNumber = 5, userGameStatus = status, points = firstPoints, createdAt = room.createdAt),
             gameHistory(room.user2, room, matchNumber = 10, userGameStatus = opposite, points = secondPoints, createdAt = room.createdAt)
@@ -78,10 +108,9 @@ class GameHistoryServiceTest {
 
         service.saveGameHistoryByRoom(room.user1, room, gameType) shouldBe expected
 
-        verify(exactly = 1) {
-            userService.increaseTotalPointsToUsersPair(room.user1, firstPoints, room.user2, secondPoints)
-            gameHistoryRepository.saveAllAndFlush(expected)
-        }
+        verify(exactly = if (firstPoints == 0) 0 else 1) { userRepository.addMatchPoints(USER_ID_1, firstPoints) }
+        verify(exactly = if (secondPoints == 0) 0 else 1) { userRepository.addMatchPoints(USER_ID_2, secondPoints) }
+        expected.forEach { entry -> verify(exactly = 1) { gameHistoryRepository.save(entry) } }
     }
 
     @ParameterizedTest
@@ -92,7 +121,7 @@ class GameHistoryServiceTest {
         val room = roomEntity(id = ROOM_ID)
         val user = if (secondPlayer) room.user2 else room.user1
         val history = gameHistory(user, room, favourite = favourite)
-        every { roomService.findRoomById(ROOM_ID) } returns room
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns room
         every { gameHistoryRepository.findByUserAndRoom(user, room) } returns history
         every { gameHistoryRepository.save(any()) } answers { firstArg() }
 
@@ -104,7 +133,7 @@ class GameHistoryServiceTest {
 
     @Test
     fun `markOrUnmarkFavourite - missing room`() {
-        every { roomService.findRoomById(ROOM_ID) } returns null
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns null
 
         shouldThrow<RoomDoesNotExistException> { service.markOrUnmarkFavourite(FavouriteRequest(ROOM_ID, USER_ID_1)) }
 
@@ -113,11 +142,22 @@ class GameHistoryServiceTest {
 
     @Test
     fun `markOrUnmarkFavourite - user outside room`() {
-        every { roomService.findRoomById(ROOM_ID) } returns roomEntity(id = ROOM_ID)
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns roomEntity(id = ROOM_ID)
 
         shouldThrow<UserNotInRoomException> { service.markOrUnmarkFavourite(FavouriteRequest(ROOM_ID, ROOM_ID_2)) }
 
         verify { gameHistoryRepository wasNot Called }
+    }
+
+    @Test
+    fun `favourite cannot create a draw and award points before the game ends`() {
+        val room = roomEntity(id = ROOM_ID)
+        every { roomRepository.findByIdForUpdate(ROOM_ID) } returns room
+        every { gameHistoryRepository.findByUserAndRoom(room.user1, room) } returns null
+
+        shouldThrow<MatchIsNotOverException> { service.markOrUnmarkFavourite(FavouriteRequest(ROOM_ID, USER_ID_1)) }
+
+        verify { userRepository wasNot Called }
     }
 
     @Test
@@ -134,18 +174,17 @@ class GameHistoryServiceTest {
 
     @Test
     fun `findOrCreateIfNotExists - creates both histories and returns requested player's history`() {
-        val room = roomEntity(id = ROOM_ID, winnerSide = SideType.WHITE)
+        val room = roomEntity(id = ROOM_ID, winnerSide = SideType.WHITE, winType = FinishType.SURRENDER)
         every { gameHistoryRepository.findByUserAndRoom(room.user2, room) } returns null
         every { gameHistoryRepository.findById(GameHistoryId(USER_ID_2, ROOM_ID)) } returns Optional.empty()
         every { gameHistoryRepository.maxMatchNumberForUser(any()) } returns 0
-        every { gameHistoryRepository.saveAllAndFlush(any<List<GameHistory>>()) } answers { firstArg() }
 
         val actual = service.findOrCreateIfNotExists(room.user2, room)
 
         actual.id shouldBe GameHistoryId(USER_ID_2, ROOM_ID)
         actual.userGameStatus shouldBe UserGameStatus.LOSE
         actual.points shouldBe 20
-        verify(exactly = 1) { gameHistoryRepository.saveAllAndFlush(match<List<GameHistory>> { it.size == 2 }) }
+        verify(exactly = 2) { gameHistoryRepository.save(any<GameHistory>()) }
     }
 
     @ParameterizedTest

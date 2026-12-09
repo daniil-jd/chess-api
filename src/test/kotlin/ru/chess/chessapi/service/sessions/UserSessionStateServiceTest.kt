@@ -55,6 +55,7 @@ class UserSessionStateServiceTest {
         service.add(USER_ID_1, session)
 
         service.getByUserId(USER_ID_2) shouldBe null
+        service.getByUserId(null) shouldBe null
     }
 
     @Test
@@ -74,11 +75,11 @@ class UserSessionStateServiceTest {
     }
 
     @Test
-    fun `removeByUserId - removes mapping in both lookup directions`() {
+    fun `removeIfCurrent - removes mapping in both lookup directions`() {
         service.add(USER_ID_1, session)
         service.add(USER_ID_2, otherSession)
 
-        service.removeByUserId(USER_ID_1)
+        service.removeIfCurrent(USER_ID_1, session)
 
         service.getByUserId(USER_ID_1) shouldBe null
         service.getUserIdBySession(SESSION_ID) shouldBe null
@@ -86,10 +87,10 @@ class UserSessionStateServiceTest {
     }
 
     @Test
-    fun `removeByUserId - unknown user does not affect other users`() {
+    fun `removeIfCurrent - unknown user does not affect other users`() {
         service.add(USER_ID_1, session)
 
-        service.removeByUserId(USER_ID_2)
+        service.removeIfCurrent(USER_ID_2, otherSession)
 
         service.getByUserId(USER_ID_1) shouldBeSameInstanceAs session
     }
@@ -97,7 +98,7 @@ class UserSessionStateServiceTest {
     @Test
     fun `add - accepts replacement after old session removed`() {
         service.add(USER_ID_1, session)
-        service.removeByUserId(USER_ID_1)
+        service.removeIfCurrent(USER_ID_1, session)
 
         service.add(USER_ID_1, otherSession)
 
@@ -123,7 +124,7 @@ class UserSessionStateServiceTest {
     @Test
     fun `isUserSessionActive - removed session`() {
         service.add(USER_ID_1, session)
-        service.removeByUserId(USER_ID_1)
+        service.removeIfCurrent(USER_ID_1, session)
 
         service.isUserSessionActive(session, MOVE) shouldBe false
     }

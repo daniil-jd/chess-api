@@ -2,13 +2,15 @@ package ru.chess.chessapi.repository
 
 import jakarta.transaction.Transactional
 import org.springframework.data.jpa.repository.JpaRepository
-import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import ru.chess.chessapi.entity.RoomEntity
 import java.time.Instant
 import java.util.UUID
 
 interface RoomRepository : JpaRepository<RoomEntity, UUID> {
+
+    @Query(nativeQuery = true, value = "select * from chess_rooms_2 where id = :roomId for update")
+    fun findByIdForUpdate(roomId: UUID): RoomEntity?
 
     @Transactional
     @Query(
@@ -81,17 +83,13 @@ interface RoomRepository : JpaRepository<RoomEntity, UUID> {
     )
     fun countByUser(userId: UUID): Long
 
-    @Transactional
-    @Modifying
     @Query(
         nativeQuery = true,
         value = """
-            update public.chess_rooms_2
-            set room_status = 'EXPIRED', 
-                updated_at = :currentInstant
-            where room_status = 'ACTIVE' 
-                and deadline_at <= :currentInstant;
+            select re.id from public.chess_rooms_2 re
+            where re.room_status = 'ACTIVE' and re.deadline_at <= :currentInstant
+            order by re.deadline_at, re.id
         """
     )
-    fun markExpiredDeadline(currentInstant: Instant)
+    fun findExpiredRoomIds(currentInstant: Instant): List<UUID>
 }

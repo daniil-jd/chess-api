@@ -9,8 +9,11 @@ import ru.chess.chessapi.entity.RoomEntity
 import ru.chess.chessapi.entity.UserEntity
 import ru.chess.chessapi.exception.ChangeFavouriteMatchException
 import ru.chess.chessapi.exception.RoomDoesNotExistException
+import ru.chess.chessapi.exception.MatchIsNotOverException
 import ru.chess.chessapi.exception.UserNotInRoomException
 import ru.chess.chessapi.model.GameStatsProjection
+import ru.chess.chessapi.repository.RoomRepository
+import ru.chess.chessapi.repository.UserRepository
 import ru.chess.chessapi.repository.GameHistoryRepository
 import ru.chess.chessapi.utils.findAnotherUser
 import ru.chess.chessapi.utils.isUserWinner
@@ -18,70 +21,30 @@ import ru.chess.chessapi.web.dto.request.FavouriteRequest
 import ru.chess.chessapi.web.dto.response.FavouriteRoomResponse
 import ru.chess.chessapi.web.websocket.message.enums.GameType
 import ru.chess.chessapi.web.websocket.message.enums.UserGameStatus
-import java.time.ZoneOffset
 import kotlin.jvm.optionals.getOrNull
 
 @Service
 class GameHistoryService(
     private val gameHistoryRepository: GameHistoryRepository,
-    private val roomService: RoomService,
-    private val userService: UserService
+    private val roomRepository: RoomRepository,
+    private val userRepository: UserRepository
 ) {
 
     private val log = KotlinLogging.logger {}
 
     @Transactional
     fun saveGameHistoryByRoom(user: UserEntity, room: RoomEntity, gameType: GameType): List<GameHistory> {
-        return with(room) {
-            val existingGameHistory = gameHistoryRepository.findById(prepareGameHistoryId(user, room)).getOrNull()
-            if (existingGameHistory != null) {
-                return listOfNotNull(existingGameHistory)
-            }
-            val anotherUser = room.findAnotherUser(user)
-
-            when (isUserWinner(user, room)) {
-                UserGameStatus.LOSE -> {
-                    val loserPoints = if (!user.isBot) calculatePoints(UserGameStatus.LOSE, gameType) else 0
-                    val winnerPoints = if (!anotherUser.isBot) calculatePoints(UserGameStatus.WIN, gameType) else 0
-                    userService.increaseTotalPointsToUsersPair(
-                        user1 = user, pointToIncrease1 = loserPoints,
-                        user2 = anotherUser, pointToIncrease2 = winnerPoints
-                    )
-                    saveAll(
-                        listOf(
-                            prepareGameHistory(user, this, UserGameStatus.LOSE, loserPoints),
-                            prepareGameHistory(anotherUser, this, UserGameStatus.WIN, winnerPoints)
-                        )
-                    )
-                }
-                UserGameStatus.DRAW -> {
-                    val draw1Points = if (!user.isBot) calculatePoints(UserGameStatus.DRAW, gameType) else 0
-                    val draw2Points = if (!anotherUser.isBot) calculatePoints(UserGameStatus.DRAW, gameType) else 0
-                    userService.increaseTotalPointsToUsersPair(
-                        user1 = user, pointToIncrease1 = draw1Points,
-                        user2 = anotherUser, pointToIncrease2 = draw2Points
-                    )
-                    saveAll(
-                        listOf(
-                            prepareGameHistory(user, this, UserGameStatus.DRAW, draw1Points),
-                            prepareGameHistory(anotherUser, this, UserGameStatus.DRAW, draw2Points)
-                        )
-                    )
-                }
-                UserGameStatus.WIN -> {
-                    val winnerPoints = if (!user.isBot) calculatePoints(UserGameStatus.WIN, gameType) else 0
-                    val loserPoints = if (!anotherUser.isBot) calculatePoints(UserGameStatus.LOSE, gameType) else 0
-                    userService.increaseTotalPointsToUsersPair(
-                        user1 = user, pointToIncrease1 = winnerPoints,
-                        user2 = anotherUser, pointToIncrease2 = loserPoints
-                    )
-                    saveAll(
-                        listOf(
-                            prepareGameHistory(user, this, UserGameStatus.WIN, winnerPoints),
-                            prepareGameHistory(anotherUser, this, UserGameStatus.LOSE,loserPoints)
-                        )
-                    )
-                }
+        // Serialize match numbers across simultaneous games sharing either player.
+        // NO KEY UPDATE also permits the foreign-key checks on newly created rooms.
+        userRepository.lockHistoryPlayers(listOf(room.user1.id!!, room.user2.id!!))
+        return listOf(user, room.findAnotherUser(user)).map { player ->
+            val id = prepareGameHistoryId(player, room)
+            gameHistoryRepository.findById(id).getOrNull() ?: run {
+                val status = isUserWinner(player, room)
+                val points = if (player.isBot) 0 else calculatePoints(status, gameType)
+                val entry = prepareGameHistory(player, room, status, points)
+                if (points != 0) userRepository.addMatchPoints(player.id!!, points)
+                gameHistoryRepository.save(entry)
             }
         }
     }
@@ -89,7 +52,7 @@ class GameHistoryService(
     @Transactional
     fun markOrUnmarkFavourite(request: FavouriteRequest): FavouriteRoomResponse {
         with(request) {
-            val roomEntity = roomService.findRoomById(room) ?: throw RoomDoesNotExistException(room)
+            val roomEntity = roomRepository.findByIdForUpdate(room) ?: throw RoomDoesNotExistException(room)
 
             val userEntity = when (backendUserId) {
                 roomEntity.user1.id!! -> {
@@ -130,7 +93,7 @@ class GameHistoryService(
     fun findOrCreateIfNotExists(userEntity: UserEntity, roomEntity: RoomEntity): GameHistory {
         val gameHistory = gameHistoryRepository.findByUserAndRoom(userEntity, roomEntity)
         if (gameHistory != null) return gameHistory
-
+        if (roomEntity.winType == null) throw MatchIsNotOverException(roomEntity.id!!)
 
         val gamesHistory = saveGameHistoryByRoom(userEntity, roomEntity, roomEntity.gameType).associateBy { it.user.id!! }
         return gamesHistory[userEntity.id!!]!!

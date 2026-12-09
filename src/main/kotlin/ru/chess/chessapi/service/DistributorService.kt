@@ -6,17 +6,18 @@ import org.springframework.transaction.annotation.Transactional
 import ru.chess.chessapi.entity.RoomEntity
 import ru.chess.chessapi.entity.UserEntity
 import ru.chess.chessapi.entity.UserRoomCandidateEntity
-import ru.chess.chessapi.exception.ActiveRoomDoesNotExistByUserIdException
 import ru.chess.chessapi.exception.ActiveRoomDoesNotExistException
 import ru.chess.chessapi.exception.UserDoesNotExistException
 import ru.chess.chessapi.model.CandidatePair
+import ru.chess.chessapi.repository.MatchmakingLockRepository
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
 import ru.chess.chessapi.web.dto.request.UserChangeNameRequest
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
 import ru.chess.chessapi.web.dto.response.AuthResponse
 import ru.chess.chessapi.web.websocket.message.RequestForRoomMessageDto
 import ru.chess.chessapi.web.websocket.message.enums.FinishType
-import ru.chess.chessapi.web.websocket.message.enums.PromotionType
+import ru.chess.chessapi.utils.PgnHistory
+import ru.chess.chessapi.web.websocket.message.MoveMessageDto
 import ru.chess.chessapi.web.websocket.message.enums.RoomStatus
 import ru.chess.chessapi.web.websocket.message.enums.SideType
 import java.util.*
@@ -28,12 +29,14 @@ class DistributorService(
     private val roomService: RoomService,
     private val authCodeService: AuthCodeService,
     private val timeService: TimeService,
+    private val matchmakingLockRepository: MatchmakingLockRepository,
 ) {
 
     private val logger = KotlinLogging.logger {}
 
     @Transactional
     fun createUserRoomCandidate(requestMessageDto: RequestForRoomMessageDto): UserRoomCandidateEntity {
+        lockMatchmaking()
         with(requestMessageDto) {
             val user = userService.searchOrCreateUserBySignatureAndId(
                 signature = signature, backendUserId = backendUserId, username = username
@@ -45,6 +48,7 @@ class DistributorService(
 
     @Transactional
     fun searchCandidatesAndCreateRooms(): List<RoomEntity> {
+        lockMatchmaking()
         val candidates = userRoomCandidateService.findActiveUserRoomCandidates()
         if (candidates.size >= 2) {
             val pairsToCreate = mutableSetOf<CandidatePair<UserRoomCandidateEntity, UserRoomCandidateEntity>>()
@@ -177,6 +181,7 @@ class DistributorService(
 
     @Transactional
     fun cancelRoomCandidate(userId: UUID) {
+        lockMatchmaking()
         val user = userService.findById(userId)
         if (user != null) {
             userRoomCandidateService.deleteByUser(user)
@@ -186,54 +191,36 @@ class DistributorService(
         }
     }
 
-    private fun findRoomAndAddHistory(
-        roomId: UUID,
-        move: String,
-        promotionType: PromotionType? = null,
-        sideOfMove: SideType
-    ): RoomEntity {
-        val room = roomService.findActiveRoomForUpdate(roomId) ?: throw ActiveRoomDoesNotExistByUserIdException(roomId)
-        val sb = if (room.history == null) {
-            StringBuilder(move)
-        } else {
-            StringBuilder(room.history).also {
-                it.append(" ").append(move).append(promotionType?.toHistoryPart() ?: "")
-            } // todo fix null to history
+    private fun lockMatchmaking() {
+        // Keep the queue locked through the outer WS commit so other requests see committed candidates.
+        checkNotNull(matchmakingLockRepository.lockForMatchmaking()) {
+            "Missing matchmaking_lock row with id=1"
         }
-        room.history = sb.toString()
-        room.deadlineAt = timeService.getRoomDeadLineInstant()
-        room.updatedAt = timeService.getNowInstant()
-        room.lastMoveSide = sideOfMove
-        return room
     }
 
     @Transactional
-    fun updateRoomHistory(
-        roomId: UUID,
-        move: String,
-        promotionType: PromotionType?,
-        sideOfMove: SideType
-    ): RoomEntity {
-        val room = findRoomAndAddHistory(roomId, move, promotionType, sideOfMove)
+    fun updateRoomHistory(room: RoomEntity, message: MoveMessageDto): RoomEntity? {
+        val history = try {
+            PgnHistory.append(room.history, message)
+        } catch (invalid: IllegalArgumentException) {
+            logger.warn { "Cannot record CHESS_MOVE in room ${room.id} at ply ${message.ply}" }
+            return null
+        }
+        room.history = history
+        room.deadlineAt = timeService.getRoomDeadLineInstant()
+        room.updatedAt = timeService.getNowInstant()
+        room.lastMoveSide = message.sideOfMove
         return roomService.save(room)
     }
 
     @Transactional
-    fun updateRoomHistoryWhenMatchIsOver(
-        roomId: UUID,
-        sideOfMove: SideType,
-        finishType: FinishType
-    ): RoomEntity {
-        val room = findRoomAndAddHistory(
-            roomId,
-            finishType.toString(),
-            promotionType = null,
-            sideOfMove
-        ).also {
-            it.winnerSide = sideOfMove
-            it.winType = finishType
-            it.roomStatus = RoomStatus.FINISHED
-        }
+    fun finishLockedRoom(room: RoomEntity, winnerSide: SideType?, finishType: FinishType): RoomEntity {
+        require(winnerSide != null || finishType == FinishType.DRAW) { "A decisive result requires a winner" }
+        roomService.recordResultHistory(room, winnerSide, finishType)
+        room.winnerSide = winnerSide
+        room.winType = finishType
+        room.roomStatus = RoomStatus.FINISHED
+        room.updatedAt = timeService.getNowInstant()
         return roomService.save(room)
     }
 
@@ -283,5 +270,9 @@ class DistributorService(
     fun findActiveRoomByUserId(backendUserId: UUID): RoomEntity? {
         val user = userService.findById(backendUserId) ?: throw UserDoesNotExistException(backendUserId.toString())
         return roomService.findActiveRoomByUserForUpdate(user.id!!)
+    }
+
+    fun findRoomById(roomId: UUID): RoomEntity? {
+        return roomService.findRoomById(roomId)
     }
 }

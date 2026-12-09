@@ -10,6 +10,7 @@ import io.mockk.impl.annotations.MockK
 import io.mockk.junit5.MockKExtension
 import io.mockk.verify
 import io.mockk.verifyOrder
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -20,7 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource
 import ru.chess.chessapi.TestData.Models.Entity.roomEntity
 import ru.chess.chessapi.TestData.Models.Entity.userEntity
 import ru.chess.chessapi.TestData.Models.Entity.userRoomCandidateEntity
-import ru.chess.chessapi.TestData.Models.Message.MOVE
+import ru.chess.chessapi.TestData.Models.Message.moveMessage
 import ru.chess.chessapi.TestData.Models.Message.requestForRoomMessage
 import ru.chess.chessapi.TestData.Rooms.CURRENT_INSTANT
 import ru.chess.chessapi.TestData.Rooms.DEADLINE_AT
@@ -40,8 +41,9 @@ import ru.chess.chessapi.TestData.Users.USERNAME_2
 import ru.chess.chessapi.TestData.Users.USERNAME_3
 import ru.chess.chessapi.TestData.Users.USERNAME_4
 import ru.chess.chessapi.TestData.Users.USERNAME_5
-import ru.chess.chessapi.exception.ActiveRoomDoesNotExistByUserIdException
+import ru.chess.chessapi.entity.MatchmakingLockEntity
 import ru.chess.chessapi.exception.UserDoesNotExistException
+import ru.chess.chessapi.repository.MatchmakingLockRepository
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
 import ru.chess.chessapi.web.dto.request.UserChangeNameRequest
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
@@ -65,6 +67,24 @@ class DistributorServiceTest {
     private lateinit var authCodeService: AuthCodeService
     @MockK(relaxUnitFun = true)
     private lateinit var timeService: TimeService
+    @MockK
+    private lateinit var matchmakingLockRepository: MatchmakingLockRepository
+
+    @BeforeEach
+    fun prepareMatchmakingLock() {
+        every { matchmakingLockRepository.lockForMatchmaking() } returns MatchmakingLockEntity()
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `findRoomById - returns room service result`(found: Boolean) {
+        val room = roomEntity(id = ROOM_ID).takeIf { found }
+        every { roomService.findRoomById(ROOM_ID) } returns room
+
+        service.findRoomById(ROOM_ID) shouldBe room
+
+        verify(exactly = 1) { roomService.findRoomById(ROOM_ID) }
+    }
 
     @ParameterizedTest
     @EnumSource(SideType::class)
@@ -81,6 +101,11 @@ class DistributorServiceTest {
             userService.searchOrCreateUserBySignatureAndId(SIGNATURE_1, USER_ID_1, USERNAME_1)
             userRoomCandidateService.createUserRoomCandidate(user, side)
         }
+        verifyOrder {
+            matchmakingLockRepository.lockForMatchmaking()
+            userService.searchOrCreateUserBySignatureAndId(SIGNATURE_1, USER_ID_1, USERNAME_1)
+            userRoomCandidateService.createUserRoomCandidate(user, side)
+        }
     }
 
     @ParameterizedTest
@@ -92,6 +117,10 @@ class DistributorServiceTest {
         service.searchCandidatesAndCreateRooms() shouldBe emptyList()
 
         verify(exactly = 1) { userRoomCandidateService.findActiveUserRoomCandidates() }
+        verifyOrder {
+            matchmakingLockRepository.lockForMatchmaking()
+            userRoomCandidateService.findActiveUserRoomCandidates()
+        }
         confirmVerified(userRoomCandidateService)
         verify { roomService wasNot Called }
     }
@@ -221,6 +250,11 @@ class DistributorServiceTest {
         service.cancelRoomCandidate(USER_ID_1)
 
         verify(exactly = 1) { userRoomCandidateService.deleteByUser(user) }
+        verifyOrder {
+            matchmakingLockRepository.lockForMatchmaking()
+            userService.findById(USER_ID_1)
+            userRoomCandidateService.deleteByUser(user)
+        }
     }
 
     @Test
@@ -232,41 +266,32 @@ class DistributorServiceTest {
         verify { userRoomCandidateService wasNot Called }
     }
 
-    @Test
-    fun `updateRoomHistory - initializes history and updates turn time and deadline`() {
-        val room = roomEntity(id = ROOM_ID)
-        val saved = room.copy(history = MOVE, lastMoveSide = SideType.BLACK, updatedAt = CURRENT_INSTANT, deadlineAt = DEADLINE_AT)
-        every { roomService.findActiveRoomForUpdate(ROOM_ID) } returns room
-        every { timeService.getRoomDeadLineInstant() } returns DEADLINE_AT
-        every { timeService.getNowInstant() } returns CURRENT_INSTANT
-        every { roomService.save(saved) } returns saved
+    @ParameterizedTest
+    @ValueSource(strings = ["create", "search", "cancel"])
+    fun `missing matchmaking lock prevents queue operations`(operation: String) {
+        every { matchmakingLockRepository.lockForMatchmaking() } returns null
 
-        service.updateRoomHistory(ROOM_ID, MOVE, null, SideType.BLACK) shouldBe saved
+        shouldThrow<IllegalStateException> {
+            when (operation) {
+                "create" -> service.createUserRoomCandidate(requestForRoomMessage())
+                "search" -> service.searchCandidatesAndCreateRooms()
+                "cancel" -> service.cancelRoomCandidate(USER_ID_1)
+            }
+        }.message shouldBe "Missing matchmaking_lock row with id=1"
 
-        room shouldBe saved
-        verify(exactly = 1) { roomService.save(saved) }
+        verify { listOf(userService, userRoomCandidateService, roomService) wasNot Called }
     }
 
-    @ParameterizedTest
-    @NullSource
-    @EnumSource(PromotionType::class)
-    fun `updateRoomHistory - appends move with promotion suffix`(promotion: PromotionType?) {
-        val room = roomEntity(id = ROOM_ID, history = HISTORY)
-        val suffix = when (promotion) {
-            PromotionType.QUEEN -> "Q"
-            PromotionType.ROOK -> "R"
-            PromotionType.BISHOP -> "B"
-            PromotionType.KNIGHT -> "N"
-            null -> ""
-        }
-        every { roomService.findActiveRoomForUpdate(ROOM_ID) } returns room
+    @Test
+    fun `updateRoomHistory records a numbered move and renews the deadline`() {
+        val room = roomEntity(id = ROOM_ID, history = null)
         every { timeService.getRoomDeadLineInstant() } returns DEADLINE_AT
         every { timeService.getNowInstant() } returns CURRENT_INSTANT
         every { roomService.save(room) } answers { firstArg() }
 
-        val actual = service.updateRoomHistory(ROOM_ID, MOVE, promotion, SideType.WHITE)
+        val actual = requireNotNull(service.updateRoomHistory(room, moveMessage(PromotionType.QUEEN).copy(ply = 1)))
 
-        actual.history shouldBe "$HISTORY $MOVE$suffix"
+        actual.history shouldBe "1.e4"
         actual.lastMoveSide shouldBe SideType.WHITE
         actual.updatedAt shouldBe CURRENT_INSTANT
         actual.deadlineAt shouldBe DEADLINE_AT
@@ -274,53 +299,69 @@ class DistributorServiceTest {
         verify(exactly = 1) { roomService.save(room) }
     }
 
+    @Test
+    fun `invalid coordinate history leaves the clock and room untouched`() {
+        val room = roomEntity(id = ROOM_ID, history = "1.e4", lastMoveSide = SideType.WHITE)
+        val original = room.copy()
+        val message = moveMessage(sideOfMove = SideType.BLACK).copy(ply = 2, move = "a8a4", moveForHistory = null)
+
+        service.updateRoomHistory(room, message) shouldBe null
+
+        room shouldBe original
+        verify { listOf(roomService, timeService) wasNot Called }
+    }
+
     @ParameterizedTest
     @CsvSource(
         "CHECKMATE, WHITE", "CHECKMATE, BLACK", "SURRENDER, WHITE", "SURRENDER, BLACK",
         "TIMEOUT, WHITE", "TIMEOUT, BLACK", "DRAW, WHITE", "DRAW, BLACK"
     )
-    fun `updateRoomHistoryWhenMatchIsOver - appends result and finishes room`(finish: FinishType, side: SideType) {
-        val room = roomEntity(id = ROOM_ID, history = HISTORY)
-        every { roomService.findActiveRoomForUpdate(ROOM_ID) } returns room
-        every { timeService.getRoomDeadLineInstant() } returns DEADLINE_AT
+    fun `finishLockedRoom records result and finishes room`(finish: FinishType, side: SideType) {
+        val room = roomEntity(id = ROOM_ID, history = HISTORY, lastMoveSide = SideType.BLACK)
+        val deadline = room.deadlineAt
         every { timeService.getNowInstant() } returns CURRENT_INSTANT
         every { roomService.save(room) } answers { firstArg() }
 
-        val actual = service.updateRoomHistoryWhenMatchIsOver(ROOM_ID, side, finish)
+        val actual = service.finishLockedRoom(room, side, finish)
 
-        actual.history shouldBe "$HISTORY $finish"
+        verify(exactly = 1) { roomService.recordResultHistory(room, side, finish) }
         actual.winnerSide shouldBe side
-        actual.lastMoveSide shouldBe side
+        actual.lastMoveSide shouldBe SideType.BLACK
         actual.winType shouldBe finish
         actual.roomStatus shouldBe RoomStatus.FINISHED
         actual.updatedAt shouldBe CURRENT_INSTANT
-        actual.deadlineAt shouldBe DEADLINE_AT
+        actual.deadlineAt shouldBe deadline
+        verify(exactly = 0) { timeService.getRoomDeadLineInstant() }
         verify(exactly = 1) { roomService.save(room) }
     }
 
-    @Test
-    fun `updateRoomHistoryWhenMatchIsOver - initializes empty history with finish type`() {
-        val room = roomEntity(id = ROOM_ID)
-        every { roomService.findActiveRoomForUpdate(ROOM_ID) } returns room
-        every { timeService.getRoomDeadLineInstant() } returns DEADLINE_AT
+    @ParameterizedTest
+    @NullSource
+    @EnumSource(value = SideType::class, names = ["WHITE", "BLACK"])
+    fun `draw without winner preserves last move and deadline`(lastMove: SideType?) {
+        val room = roomEntity(id = ROOM_ID, history = HISTORY, lastMoveSide = lastMove)
+        val deadline = room.deadlineAt
         every { timeService.getNowInstant() } returns CURRENT_INSTANT
         every { roomService.save(room) } answers { firstArg() }
 
-        service.updateRoomHistoryWhenMatchIsOver(ROOM_ID, SideType.WHITE, FinishType.SURRENDER).history shouldBe FinishType.SURRENDER.name
+        val result = service.finishLockedRoom(room, null, FinishType.DRAW)
+
+        result.winnerSide shouldBe null
+        result.winType shouldBe FinishType.DRAW
+        result.roomStatus shouldBe RoomStatus.FINISHED
+        verify(exactly = 1) { roomService.recordResultHistory(room, null, FinishType.DRAW) }
+        result.lastMoveSide shouldBe lastMove
+        result.deadlineAt shouldBe deadline
+        result.updatedAt shouldBe CURRENT_INSTANT
+        verify(exactly = 1) { roomService.save(room) }
+        verify(exactly = 0) { timeService.getRoomDeadLineInstant() }
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = [false, true])
-    fun `history updates - missing active room does not save or change time`(finish: Boolean) {
-        every { roomService.findActiveRoomForUpdate(ROOM_ID) } returns null
-
-        shouldThrow<ActiveRoomDoesNotExistByUserIdException> {
-            if (finish) service.updateRoomHistoryWhenMatchIsOver(ROOM_ID, SideType.WHITE, FinishType.CHECKMATE)
-            else service.updateRoomHistory(ROOM_ID, MOVE, null, SideType.WHITE)
-        }
-
-        verify(exactly = 0) { roomService.save(any()) }
-        verify { timeService wasNot Called }
+    @EnumSource(value = FinishType::class, names = ["CHECKMATE", "SURRENDER", "TIMEOUT"])
+    fun `decisive result without winner is rejected before updating room`(finish: FinishType) {
+        shouldThrow<IllegalArgumentException> { service.finishLockedRoom(roomEntity(id = ROOM_ID), null, finish) }
+        verify { listOf(roomService, timeService) wasNot Called }
     }
 
     @ParameterizedTest

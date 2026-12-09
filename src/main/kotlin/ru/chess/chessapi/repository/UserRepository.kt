@@ -1,11 +1,19 @@
 package ru.chess.chessapi.repository
 
+import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Query
 import ru.chess.chessapi.entity.UserEntity
 import java.util.UUID
 
 interface UserRepository : JpaRepository<UserEntity, UUID> {
+    @Query(nativeQuery = true, value = "select id from chess_users_2 where id in (:ids) order by id for no key update")
+    fun lockHistoryPlayers(ids: Collection<UUID>): List<UUID>
+
+    @Modifying
+    @Query("update UserEntity u set u.totalPoints = u.totalPoints + :points where u.id = :userId")
+    fun addMatchPoints(userId: UUID, points: Int): Int
+
     fun findByUsername(username: String): UserEntity?
 
     fun findBySignature(signature: String): UserEntity?

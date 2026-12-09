@@ -1,0 +1,38 @@
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+    <changeSet id="repair-online-timeouts" author="codex">
+        <sql>CREATE TEMP TABLE repaired_timeouts (id uuid PRIMARY KEY, history text NOT NULL) ON COMMIT DROP</sql>
+        <customChange class="ru.chess.chessapi.migration.RepairTimeoutNotation"/>
+        <sql><![CDATA[
+            UPDATE chess_rooms_2 r SET history = fixed.history
+            FROM repaired_timeouts fixed
+            WHERE r.id = fixed.id AND r.history IS DISTINCT FROM fixed.history;
+
+            WITH missing AS (
+                SELECT r.id AS room_id, r.created_at, player.user_id,
+                       CASE WHEN player.side = r.winner_side THEN 'WIN' ELSE 'LOSE' END AS outcome,
+                       CASE WHEN u.is_bot THEN 0 WHEN player.side = r.winner_side THEN 50 ELSE 20 END AS points
+                FROM repaired_timeouts fixed
+                JOIN chess_rooms_2 r ON r.id = fixed.id
+                CROSS JOIN LATERAL (VALUES (r.user_1, r.user_1_side), (r.user_2, r.user_2_side)) player(user_id, side)
+                JOIN chess_users_2 u ON u.id = player.user_id
+                WHERE NOT EXISTS (SELECT 1 FROM game_history h WHERE h.user_id = player.user_id AND h.room_id = r.id)
+            ), next_numbers AS (
+                SELECT users.user_id, COALESCE((SELECT MAX(h.match_number) FROM game_history h WHERE h.user_id = users.user_id), 0) AS last_number
+                FROM (SELECT DISTINCT user_id FROM missing) users
+            ), inserted AS (
+                INSERT INTO game_history (room_id, user_id, game_type, match_number, user_game_status, favourite, points, created_at)
+                SELECT m.room_id, m.user_id, 'ONLINE',
+                       n.last_number + ROW_NUMBER() OVER (PARTITION BY m.user_id ORDER BY m.created_at, m.room_id),
+                       m.outcome, false, m.points, m.created_at
+                FROM missing m JOIN next_numbers n USING (user_id)
+                ON CONFLICT (user_id, room_id) DO NOTHING
+                RETURNING user_id, points
+            )
+            UPDATE chess_users_2 u SET total_points = u.total_points + awards.points
+            FROM (SELECT user_id, SUM(points) AS points FROM inserted GROUP BY user_id) awards
+            WHERE u.id = awards.user_id AND awards.points > 0;
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

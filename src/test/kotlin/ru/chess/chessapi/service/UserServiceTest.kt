@@ -161,17 +161,4 @@ class UserServiceTest {
 
         shouldThrow<Exception> { service.findBotByColor(isWhite) }
     }
-
-    @Test
-    fun `increaseTotalPointsToUsersPair - adds to current totals and saves both users`() {
-        val first = userEntity(id = USER_ID_1, points = 100)
-        val second = userEntity(id = USER_ID_2, points = 200)
-        every { userRepository.saveAll(any<List<UserEntity>>()) } answers { firstArg() }
-
-        service.increaseTotalPointsToUsersPair(first, 50, second, 20)
-
-        first.totalPoints shouldBe 150L
-        second.totalPoints shouldBe 220L
-        verify(exactly = 1) { userRepository.saveAll(listOf(first, second)) }
-    }
 }

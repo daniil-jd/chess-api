@@ -6,5 +6,6 @@ import java.util.*
 data class RequestForWsRetryDto(
     override val messageType: MessageType,
     val backendUserId: UUID?,
-    val sessionId: String?
+    val sessionId: String? = null,
+    val roomId: UUID? = null
 ): MessageDto
