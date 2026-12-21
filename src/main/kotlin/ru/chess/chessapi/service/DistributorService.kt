@@ -241,15 +241,9 @@ class DistributorService(
         }
     }
 
-    @Transactional
     fun authByCrazyGamesToken(token: String): AuthResponse {
         val crazyGamesIdentity = crazyGamesAuthService.verify(token)
-        val user = userService.searchOrCreateUserBySignatureAndId(
-            signature = null,
-            backendUserId = null,
-            username = crazyGamesIdentity.username ?: "CrazyGames player",
-            crazyGamesId = crazyGamesIdentity.userId
-        )
+        val user = userService.searchOrCreateCrazyGamesUser(crazyGamesIdentity.userId, crazyGamesIdentity.username)
         return AuthResponse(user.id!!, user.username)
     }
 

@@ -69,3 +69,6 @@ auth:
   session-ttl-seconds: ${AUTH_SESSION_TTL_SECONDS:3600}
   crazygames:
     game-id: ${AUTH_CRAZYGAMES_GAME_ID:}
+    jwk-set-uri: https://userportal.crazygames.com/.well-known/jwks.json
+    connect-timeout: 3s
+    read-timeout: 5s

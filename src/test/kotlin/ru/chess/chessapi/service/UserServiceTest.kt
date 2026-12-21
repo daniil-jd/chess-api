@@ -92,26 +92,18 @@ class UserServiceTest {
         verify(exactly = 1) { userRepository.save(userEntity(authCode = null)) }
     }
 
-    @Test
-    fun `searchOrCreate - finds CrazyGames user by provider id`() {
-        val user = userEntity(id = USER_ID_1, crazygamesId = "cg-user-1")
-        every { userRepository.findByCrazygamesId("cg-user-1") } returns user
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = [" ", USERNAME_1])
+    fun `CG upsert receives only a nonblank name`(username: String?) {
+        val user = userEntity(id = USER_ID_1, signature = null, crazygamesId = "cg-user")
+        val name = username?.takeIf { it.isNotBlank() }
+        every { userRepository.upsertCrazyGamesUser("cg-user", name) } returns user
 
-        service.searchOrCreateUserBySignatureAndId(null, null, USERNAME_1, "cg-user-1") shouldBe user
+        service.searchOrCreateCrazyGamesUser("cg-user", username) shouldBe user
 
-        verify(exactly = 1) { userRepository.findByCrazygamesId("cg-user-1") }
-        verify(exactly = 0) { userRepository.save(any()) }
-    }
-
-    @Test
-    fun `searchOrCreate - creates CrazyGames user when provider id is new`() {
-        val created = userEntity(id = USER_ID_2, crazygamesId = "cg-user-2")
-        every { userRepository.findByCrazygamesId("cg-user-2") } returns null
-        every { userRepository.save(any()) } returns created
-
-        service.searchOrCreateUserBySignatureAndId(null, null, USERNAME_1, "cg-user-2") shouldBe created
-
-        verify { userRepository.save(userEntity(signature = null, crazygamesId = "cg-user-2", authCode = null)) }
+        verify { userRepository.upsertCrazyGamesUser("cg-user", name) }
+        confirmVerified(userRepository)
     }
 
     @ParameterizedTest

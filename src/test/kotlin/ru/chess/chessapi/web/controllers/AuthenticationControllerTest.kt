@@ -12,12 +12,20 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.http.MediaType
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
 import ru.chess.chessapi.TestData.Users.AUTH_CODE_1
 import ru.chess.chessapi.TestData.Users.SIGNATURE_1
 import ru.chess.chessapi.TestData.Users.USER_ID_1
 import ru.chess.chessapi.TestData.Users.USERNAME_1
 import ru.chess.chessapi.exception.UserDoesNotExistException
 import ru.chess.chessapi.service.DistributorService
+import ru.chess.chessapi.service.crazygames.CrazyGamesKeysUnavailableException
+import ru.chess.chessapi.service.crazygames.CrazyGamesNotConfiguredException
+import ru.chess.chessapi.service.crazygames.CrazyGamesTokenInvalidException
+import ru.chess.chessapi.utils.Constants.AUTHENTICATION_API
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
 import ru.chess.chessapi.web.dto.request.CrazyGamesAuthRequest
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
@@ -51,6 +59,23 @@ class AuthenticationControllerTest {
 
         verify(exactly = 1) { distributorService.authByCrazyGamesToken("signed.jwt.token") }
         confirmVerified(distributorService)
+    }
+
+    @Test
+    fun `CG endpoint distinguishes invalid tokens from unavailable authentication`() {
+        val mvc = MockMvcBuilders.standaloneSetup(controller)
+            .setControllerAdvice(RestControllerErrorHandler()).build()
+        every { distributorService.authByCrazyGamesToken("invalid") } throws CrazyGamesTokenInvalidException()
+        every { distributorService.authByCrazyGamesToken("unconfigured") } throws CrazyGamesNotConfiguredException()
+        every { distributorService.authByCrazyGamesToken("unverified") } throws
+            CrazyGamesKeysUnavailableException(java.net.SocketTimeoutException())
+
+        fun login(token: String) = mvc.perform(post("$AUTHENTICATION_API/crazygames")
+            .contentType(MediaType.APPLICATION_JSON).content("""{"token":"$token"}"""))
+
+        login("invalid").andExpect(status().isUnauthorized)
+        login("unconfigured").andExpect(status().isServiceUnavailable)
+        login("unverified").andExpect(status().isServiceUnavailable)
     }
 
     @Test

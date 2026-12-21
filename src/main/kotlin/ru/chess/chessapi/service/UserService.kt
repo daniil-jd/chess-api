@@ -23,17 +23,10 @@ class UserService(
     fun searchOrCreateUserBySignatureAndId(
         signature: String?,
         backendUserId: UUID?,
-        username: String,
-        crazyGamesId: String? = null,
+        username: String
     ): UserEntity {
         val filteredSignature = signature?.let { it.ifBlank { null } }
-        val filteredCrazyGamesId = crazyGamesId?.let { it.ifBlank { null } }
         return when {
-            // authorized in crazyGames
-            filteredCrazyGamesId != null -> {
-                (backendUserId?.let(::findById) ?: findByCrazygamesId(filteredCrazyGamesId))
-                    ?: createUser(username = username, signature = filteredSignature, crazygamesId = filteredCrazyGamesId)
-            }
             // not authorized in yandex, first time
             filteredSignature == null && backendUserId == null -> {
                 // create
@@ -77,12 +70,11 @@ class UserService(
         return userRepository.findByAuthCode(authCode)
     }
 
-    fun createUser(username: String, signature: String?, crazygamesId: String? = null): UserEntity {
+    fun createUser(username: String, signature: String?): UserEntity {
         return userRepository.save(
             UserEntity(
                 username = username,
                 signature = signature,
-                crazygamesId = crazygamesId,
                 totalPoints = 0L
             )
         ).also { logger.info { "User successfully created: $it" } }
@@ -94,7 +86,10 @@ class UserService(
         }
     }
 
-    fun findByCrazygamesId(crazygamesId: String): UserEntity? = userRepository.findByCrazygamesId(crazygamesId)
+    fun searchOrCreateCrazyGamesUser(crazyGamesId: String, username: String?): UserEntity {
+        require(crazyGamesId.isNotBlank())
+        return userRepository.upsertCrazyGamesUser(crazyGamesId, username?.takeIf { it.isNotBlank() })
+    }
 
     fun findBotByColor(isWhite: Boolean): UserEntity {
         val bots = userRepository.findAllByBot(isBot = true)

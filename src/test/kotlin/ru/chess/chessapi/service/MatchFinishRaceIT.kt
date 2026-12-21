@@ -24,6 +24,7 @@ import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfigurat
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.annotation.Import
+import ru.chess.chessapi.service.crazygames.CrazyGamesAuthService
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.TestPropertySource
@@ -94,6 +95,9 @@ class MatchFinishRaceIT {
         RoomAcceptedMessagesStateService::class,
     )
     class FinishConfiguration {
+        @Bean
+        fun crazyGamesAuthService(): CrazyGamesAuthService = mockk()
+
         @Bean
         fun objectMapper(): ObjectMapper = jacksonObjectMapper()
 

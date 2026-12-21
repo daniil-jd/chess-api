@@ -385,13 +385,13 @@ class DistributorServiceTest {
         val user = userEntity(id = USER_ID_2, username = USERNAME_2, crazygamesId = "cg-user")
         every { crazyGamesAuthService.verify("jwt") } returns CrazyGamesIdentity("cg-user", USERNAME_1)
         every {
-            userService.searchOrCreateUserBySignatureAndId(null, null, USERNAME_1, "cg-user")
+            userService.searchOrCreateCrazyGamesUser("cg-user", USERNAME_1)
         } returns user
 
         service.authByCrazyGamesToken("jwt") shouldBe AuthResponse(USER_ID_2, USERNAME_2)
 
         verify(exactly = 1) { crazyGamesAuthService.verify("jwt") }
-        verify(exactly = 1) { userService.searchOrCreateUserBySignatureAndId(null, null, USERNAME_1, "cg-user") }
+        verify(exactly = 1) { userService.searchOrCreateCrazyGamesUser("cg-user", USERNAME_1) }
     }
 
     @Test
