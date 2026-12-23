@@ -18,6 +18,15 @@ interface UserRepository : JpaRepository<UserEntity, UUID> {
 
     fun findBySignature(signature: String): UserEntity?
 
+    @Query(nativeQuery = true, value = """
+        INSERT INTO chess_users_2 (id, crazygames_id, username, total_points)
+        VALUES (gen_random_uuid(), :crazyGamesId, COALESCE(:username, 'CrazyGames player'), 0)
+        ON CONFLICT (crazygames_id) DO UPDATE
+        SET username = COALESCE(:username, chess_users_2.username)
+        RETURNING *
+    """)
+    fun upsertCrazyGamesUser(crazyGamesId: String, username: String?): UserEntity
+
     fun findByAuthCode(authCode: String): UserEntity?
 
     @Query(

@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RestController
 import ru.chess.chessapi.service.DistributorService
 import ru.chess.chessapi.utils.Constants.AUTHENTICATION_API
 import ru.chess.chessapi.web.dto.request.AuthBySignatureRequest
+import ru.chess.chessapi.web.dto.request.CrazyGamesAuthRequest
 import ru.chess.chessapi.web.dto.response.AuthResponse
 import ru.chess.chessapi.web.dto.response.AuthCodeResponse
 import java.util.*
@@ -22,6 +23,10 @@ class AuthenticationController(
     fun bySignature(@RequestBody request: AuthBySignatureRequest): AuthResponse {
         return distributorService.authBySignature(request)
     }
+
+    @PostMapping("/crazygames")
+    fun byCrazyGames(@RequestBody request: CrazyGamesAuthRequest): AuthResponse =
+        distributorService.authByCrazyGamesToken(request.token)
 
     @PostMapping("/code/generate")
     fun generate(@RequestParam backendUserId: UUID): AuthCodeResponse {

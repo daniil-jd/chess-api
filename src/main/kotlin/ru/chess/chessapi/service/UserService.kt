@@ -86,6 +86,11 @@ class UserService(
         }
     }
 
+    fun searchOrCreateCrazyGamesUser(crazyGamesId: String, username: String?): UserEntity {
+        require(crazyGamesId.isNotBlank())
+        return userRepository.upsertCrazyGamesUser(crazyGamesId, username?.takeIf { it.isNotBlank() })
+    }
+
     fun findBotByColor(isWhite: Boolean): UserEntity {
         val bots = userRepository.findAllByBot(isBot = true)
         if (bots.isEmpty() || bots.size != 2) {

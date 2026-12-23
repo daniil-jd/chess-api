@@ -93,6 +93,20 @@ class UserServiceTest {
     }
 
     @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = [" ", USERNAME_1])
+    fun `CG upsert receives only a nonblank name`(username: String?) {
+        val user = userEntity(id = USER_ID_1, signature = null, crazygamesId = "cg-user")
+        val name = username?.takeIf { it.isNotBlank() }
+        every { userRepository.upsertCrazyGamesUser("cg-user", name) } returns user
+
+        service.searchOrCreateCrazyGamesUser("cg-user", username) shouldBe user
+
+        verify { userRepository.upsertCrazyGamesUser("cg-user", name) }
+        confirmVerified(userRepository)
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = [false, true])
     fun `lookups - returns repository results including missing user`(found: Boolean) {
         val expected = if (found) userEntity(id = USER_ID_1) else null

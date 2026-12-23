@@ -18,6 +18,8 @@ data class UserEntity(
     var id: UUID? = null,
     var username: String,
     var signature: String?,
+    @jakarta.persistence.Column(name = "crazygames_id")
+    var crazygamesId: String? = null,
     @Column(name = "serial_number", insertable = false, updatable = false)
     val serialNumber: Long? = null,
     var totalPoints: Long,

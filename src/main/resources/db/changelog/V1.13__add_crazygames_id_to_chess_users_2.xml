@@ -1,0 +1,13 @@
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.9.xsd">
+    <changeSet id="add-crazygames-id-to-chess-users-2" author="daniil.zharnov">
+        <addColumn tableName="chess_users_2">
+            <column name="crazygames_id" type="text"/>
+        </addColumn>
+        <createIndex indexName="idx_chess_users_2_crazygames_id"
+                     tableName="chess_users_2" unique="true">
+            <column name="crazygames_id"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

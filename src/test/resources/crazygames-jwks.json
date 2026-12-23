@@ -1,0 +1,20 @@
+{
+  "keys": [
+    {
+      "kty": "RSA",
+      "kid": "ingame-auth-legacy",
+      "use": "sig",
+      "alg": "RS256",
+      "n": "xQ5jeskVJGg2y0JUo_iYBcqYcyud-xBKeTrSjdhvkprGMX7wtIUNrPRmrzJxbo8YkNSBPY2-l4HXTyi7hkDPPNtvMOuIiPkKg2-sXzqRcND5OnUwOH1bhzIETTAlZlQviTPYjlxWf4x9dYeVU_BemVW_s2EOjqj0_SVREBrNuWbFg28Er0CxMu_UGKz6lV435Cdz-o9LIbnDPWOL2KsMJ6y-kwe1wBWSwnhiSmg6ZAyk79-N0l7LCAL668H3utG0aNY8_CIdup_xyrINSFXlqMpRD3Zq5fDYk5epy3cwCRpxyAkfBLorD4eHt7ybxT2e4nN8bjwi7ERyC9Znd5BSPW-Q9Za7pDi-9cr74etB08DVAP7woBO0iZ3rrw0-CuZGg-WqmB85fzlnJHzTagMXej9O1lv11fcLCgglmpc6qjbfLIXgFEn5sMOmxLubzzqftYqEOXCxzU_y8w7EZcNi4ewsKFBizLLczcCgkZHuehmF_XanKlkjj59i63jjV1kB1Ps8QF59-rv9i4S6cP9ca1kNvaRDfdgtcfmRSz_KnRKe6MizQ3PzKLJf5XIITtTCldWyh6ymPiYroibIguS75qwUEsNbP9WDFH3CB75FtbQK0NbhAvcmb0ppIUTgCXSCToA-UWDEuU819GbkuPI0cPD5_YrqJdLkSeaBZfYC0uE",
+      "e": "AQAB"
+    },
+    {
+      "kty": "RSA",
+      "kid": "ingame-auth",
+      "use": "sig",
+      "alg": "RS256",
+      "n": "xQ5jeskVJGg2y0JUo_iYBcqYcyud-xBKeTrSjdhvkprGMX7wtIUNrPRmrzJxbo8YkNSBPY2-l4HXTyi7hkDPPNtvMOuIiPkKg2-sXzqRcND5OnUwOH1bhzIETTAlZlQviTPYjlxWf4x9dYeVU_BemVW_s2EOjqj0_SVREBrNuWbFg28Er0CxMu_UGKz6lV435Cdz-o9LIbnDPWOL2KsMJ6y-kwe1wBWSwnhiSmg6ZAyk79-N0l7LCAL668H3utG0aNY8_CIdup_xyrINSFXlqMpRD3Zq5fDYk5epy3cwCRpxyAkfBLorD4eHt7ybxT2e4nN8bjwi7ERyC9Znd5BSPW-Q9Za7pDi-9cr74etB08DVAP7woBO0iZ3rrw0-CuZGg-WqmB85fzlnJHzTagMXej9O1lv11fcLCgglmpc6qjbfLIXgFEn5sMOmxLubzzqftYqEOXCxzU_y8w7EZcNi4ewsKFBizLLczcCgkZHuehmF_XanKlkjj59i63jjV1kB1Ps8QF59-rv9i4S6cP9ca1kNvaRDfdgtcfmRSz_KnRKe6MizQ3PzKLJf5XIITtTCldWyh6ymPiYroibIguS75qwUEsNbP9WDFH3CB75FtbQK0NbhAvcmb0ppIUTgCXSCToA-UWDEuU819GbkuPI0cPD5_YrqJdLkSeaBZfYC0uE",
+      "e": "AQAB"
+    }
+  ]
+}
